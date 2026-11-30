@@ -127,6 +127,44 @@ async fn package_names_are_encoded_as_one_segment() {
 }
 
 #[tokio::test]
+async fn deprecate_and_undeprecate_use_the_deprecate_path() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/deprecate"))
+        .and(body_json(json!({ "message": "Use 2.4.0" })))
+        .respond_with(ok(json!({
+            "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+            "published": "2026-10-28T10:12:00Z", "yanked": false,
+            "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z" },
+            "files": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/deprecate"))
+        .respond_with(ok(json!({
+            "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+            "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+    let set = client
+        .deprecate(Ecosystem::Npm, "@acme/sdk", "2.3.1", "Use 2.4.0")
+        .await
+        .unwrap();
+    assert_eq!(set.version.deprecated.unwrap().message, "Use 2.4.0");
+    let cleared = client
+        .undeprecate(Ecosystem::Npm, "@acme/sdk", "2.3.1")
+        .await
+        .unwrap();
+    assert!(cleared.version.deprecated.is_none());
+}
+
+#[tokio::test]
 async fn error_envelope_maps_to_api_error() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

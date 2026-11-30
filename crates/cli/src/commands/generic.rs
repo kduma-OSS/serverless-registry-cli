@@ -180,6 +180,12 @@ pub async fn get(global: &GlobalArgs, out: &Output, args: &GenericGetArgs) -> an
     if version.yanked {
         eprintln!("warning: {} {} is yanked", version.name, version.version);
     }
+    if let Some(deprecated) = &version.deprecated {
+        eprintln!(
+            "warning: {} {} is deprecated: {}",
+            version.name, version.version, deprecated.message
+        );
+    }
     if version.files.is_empty() {
         bail!(
             "{} {} has no files matching the requested labels",
@@ -250,6 +256,12 @@ async fn get_sole(
     );
     if version.yanked {
         eprintln!("warning: {} {} is yanked", version.name, version.version);
+    }
+    if let Some(deprecated) = &version.deprecated {
+        eprintln!(
+            "warning: {} {} is deprecated: {}",
+            version.name, version.version, deprecated.message
+        );
     }
 
     let destination = if is_directory(&args.out) {

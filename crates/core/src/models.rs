@@ -405,15 +405,13 @@ pub struct FileEntry {
     pub labels: BTreeMap<String, String>,
 }
 
-/// The deprecation of a version: the warning and who set it, and when.
+/// The deprecation of a version: the warning and when it was set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deprecation {
     /// The warning shown to clients.
     pub message: String,
     /// When it was set (RFC 3339).
     pub at: String,
-    /// `[<source>.]<project>` of the credential that set it.
-    pub by: String,
 }
 
 /// One version of a package (`PackageVersion`).
@@ -554,6 +552,9 @@ pub struct GenericFeedVersion {
     pub published: String,
     /// Whether the version is yanked.
     pub yanked: bool,
+    /// Why the version is deprecated; absent while it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<Deprecation>,
     /// Free-form metadata of the version.
     #[serde(default)]
     pub meta: serde_json::Value,
@@ -696,10 +697,10 @@ pub struct Credential {
     /// Local project slug.
     pub project: String,
     /// Legacy view of the roles: `admin` when the credential holds it, otherwise `read`,
-    /// `publish`, `yank` or `delete` (in that order).
+    /// `publish`, `yank`, `delete` or `deprecate` (in that order).
     pub kind: Kind,
     /// The roles of the credential: any non-empty combination of `read`, `publish`, `yank`,
-    /// `delete` and `admin`. Empty when the
+    /// `delete`, `deprecate` and `admin`. Empty when the
     /// registry predates credential roles; see [`Credential::held_roles`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<Kind>,
@@ -719,6 +720,9 @@ pub struct Credential {
     /// Grants of the `delete` role; empty without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delete_grants: Vec<Grant>,
+    /// Grants of the `deprecate` role; empty without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deprecate_grants: Vec<Grant>,
 }
 
 impl Credential {
@@ -874,6 +878,9 @@ pub struct CreateCredentialRequest {
     /// Grants of the `delete` role.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delete_grants: Vec<Grant>,
+    /// Grants of the `deprecate` role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deprecate_grants: Vec<Grant>,
     /// The first auth entry; the registry defaults to a `key` without expiry, which it
     /// refuses for a credential with both roles (the entry needs a `scope`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -892,6 +899,7 @@ impl CreateCredentialRequest {
             publish_grants: Vec::new(),
             yank_grants: Vec::new(),
             delete_grants: Vec::new(),
+            deprecate_grants: Vec::new(),
             secret: None,
         }
     }
@@ -912,6 +920,7 @@ impl CreateCredentialRequest {
             publish_grants,
             yank_grants: Vec::new(),
             delete_grants: Vec::new(),
+            deprecate_grants: Vec::new(),
             secret: Some(secret),
         }
     }
@@ -997,7 +1006,7 @@ pub struct UpdateGrantsRequest {
 /// optional, at least one must be set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCredentialRequest {
-    /// The new roles (any combination of `read`, `publish`, `yank`, `delete` and `admin`; the
+    /// The new roles (any combination of `read`, `publish`, `yank`, `delete`, `deprecate` and `admin`; the
     /// last admin credential keeps `admin`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<Kind>>,
@@ -1013,6 +1022,9 @@ pub struct UpdateCredentialRequest {
     /// The new, complete list of `delete` grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_grants: Option<Vec<Grant>>,
+    /// The new, complete list of `deprecate` grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecate_grants: Option<Vec<Grant>>,
 }
 
 /// `DELETE /api/v1/credentials/<project>`.
@@ -1400,6 +1412,7 @@ mod tests {
         assert_eq!(credential.held_roles(), vec![Kind::Yank, Kind::Delete]);
         assert_eq!(credential.yank_grants.len(), 1);
         assert_eq!(credential.delete_grants.len(), 1);
+        assert!(credential.deprecate_grants.is_empty());
         let request = UpdateCredentialRequest {
             yank_grants: Some(vec![]),
             ..Default::default()
@@ -1408,6 +1421,40 @@ mod tests {
             serde_json::to_value(&request).unwrap(),
             json!({ "yank_grants": [] })
         );
+    }
+
+    #[test]
+    fn a_credential_with_deprecate_grants_round_trips() {
+        let credential: Credential = serde_json::from_value(json!({
+            "project": "tidy", "kind": "deprecate", "grants": [], "auth": [],
+            "roles": ["deprecate"],
+            "deprecate_grants": [{ "eco": "npm", "package": "@acme/*", "versions": "*" }]
+        }))
+        .unwrap();
+        assert_eq!(credential.held_roles(), vec![Kind::Deprecate]);
+        assert_eq!(credential.deprecate_grants.len(), 1);
+        let request = UpdateCredentialRequest {
+            deprecate_grants: Some(vec![]),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({ "deprecate_grants": [] })
+        );
+    }
+
+    #[test]
+    fn whoami_of_a_deprecate_token_lists_its_role_and_operations() {
+        let whoami: Whoami = serde_json::from_value(json!({
+            "project": "tidy", "kind": "deprecate", "grants": [],
+            "roles": ["deprecate"],
+            "access": { "deprecate": [{ "eco": "npm", "package": "@acme/*", "versions": "*" }] },
+            "ops": [{ "op": "deprecate", "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+        }))
+        .unwrap();
+        assert_eq!(whoami.token_roles(), vec![Kind::Deprecate]);
+        assert_eq!(whoami.role_grants()[0].0, Kind::Deprecate);
+        assert_eq!(whoami.ops[0].op, "deprecate");
     }
 
     #[test]
@@ -1695,7 +1742,7 @@ mod tests {
         let response: DeprecateResponse = serde_json::from_value(json!({
             "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
             "published": "2026-10-28T10:12:00Z", "yanked": false,
-            "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z", "by": "ops" },
+            "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z" },
             "files": []
         }))
         .unwrap();

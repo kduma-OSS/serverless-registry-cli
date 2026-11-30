@@ -575,6 +575,7 @@ pub struct DeprecateArgs {
         long,
         short = 'm',
         value_name = "TEXT",
+        allow_hyphen_values = true,
         required_unless_present = "undeprecate",
         conflicts_with = "undeprecate"
     )]
@@ -1116,6 +1117,58 @@ mod tests {
         assert_eq!(Ecosystem::from(args.eco), Ecosystem::Npm);
         assert_eq!(args.name, "@acme/sdk");
         assert_eq!(args.version, "2.3.1");
+    }
+
+    #[test]
+    fn deprecate_needs_exactly_one_of_message_and_undeprecate() {
+        let ok = Cli::try_parse_from(["sreg", "deprecate", "npm", "@acme/sdk", "2.3.1", "-m", "x"])
+            .unwrap();
+        let Command::Deprecate(args) = ok.command else {
+            panic!("expected deprecate");
+        };
+        assert_eq!(args.message.as_deref(), Some("x"));
+        assert!(!args.undeprecate);
+        assert!(Cli::try_parse_from(["sreg", "deprecate", "npm", "p", "1.0.0"]).is_err());
+        assert!(Cli::try_parse_from([
+            "sreg",
+            "deprecate",
+            "npm",
+            "p",
+            "1.0.0",
+            "-m",
+            "x",
+            "--undeprecate"
+        ])
+        .is_err());
+        let undo = Cli::try_parse_from(["sreg", "deprecate", "npm", "p", "1.0.0", "--undeprecate"])
+            .unwrap();
+        assert!(matches!(undo.command, Command::Deprecate(args) if args.undeprecate));
+    }
+
+    #[test]
+    fn deprecate_message_may_start_with_a_hyphen() {
+        let cli =
+            Cli::try_parse_from(["sreg", "deprecate", "npm", "p", "1.0.0", "-m", "- see 2.x"])
+                .unwrap();
+        let Command::Deprecate(args) = cli.command else {
+            panic!("expected deprecate");
+        };
+        assert_eq!(args.message.as_deref(), Some("- see 2.x"));
+    }
+
+    #[test]
+    fn login_deprecate_conflicts_with_the_other_purposes() {
+        assert!(Cli::try_parse_from(["sreg", "login", "--deprecate", "npm:p@1.0.0"]).is_ok());
+        for other in [
+            ["--publish", "npm:p@1.0.0"],
+            ["--yank", "npm:p@1.0.0"],
+            ["--delete", "npm:p@1.0.0"],
+            ["--delete-package", "npm:p"],
+        ] {
+            let mut args = vec!["sreg", "login", "--deprecate", "npm:p@1.0.0"];
+            args.extend(other);
+            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
     }
 
     #[test]

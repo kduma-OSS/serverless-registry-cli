@@ -68,7 +68,7 @@ async fn deprecate_posts_the_message_to_the_encoded_version_path() {
             json!({
                 "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
                 "published": "2026-10-28T10:12:00Z", "yanked": false,
-                "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z", "by": "ops" },
+                "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z" },
                 "files": []
             }),
         ))
@@ -91,6 +91,55 @@ async fn deprecate_posts_the_message_to_the_encoded_version_path() {
     .await
     .success();
     assert_eq!(stdout_json(&assert)["deprecated"]["message"], "Use 2.4.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deprecate_prints_a_summary_and_reports_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/composer/acme%2Fsdk/1.0.0/deprecate"))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "composer", "name": "acme/sdk", "version": "1.0.0",
+                "published": "2026-10-28T10:12:00Z", "yanked": false,
+                "deprecated": { "message": "old", "at": "2026-10-29T10:00:00Z" },
+                "files": []
+            }),
+        ))
+        .mount(&server)
+        .await;
+    sreg(
+        &server,
+        &["deprecate", "composer", "acme/sdk", "1.0.0", "-m", "old"],
+    )
+    .await
+    .success()
+    .stdout(predicate::str::contains(
+        "Deprecated composer acme/sdk 1.0.0; it stays installable.",
+    ));
+
+    let denied = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(403, "forbidden", "outside the grants"))
+        .mount(&denied)
+        .await;
+    sreg(&denied, &["deprecate", "npm", "p", "1.0.0", "-m", "x"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("outside the grants"));
+    let missing = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(error(404, "not_found", "version not found"))
+        .mount(&missing)
+        .await;
+    sreg(
+        &missing,
+        &["deprecate", "npm", "p", "9.9.9", "--undeprecate"],
+    )
+    .await
+    .code(1)
+    .stderr(predicate::str::contains("version not found"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
