@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sreg deprecate <eco> <name> <version> --message <text>` (and `--undeprecate`) marks a
+  version deprecated without yanking it: it stays installable and clients that support it
+  (npm, NuGet, the generic feed) show the message. It works with an admin, or a credential with
+  the new `deprecate` role whose grants cover the version, using a token, `--oidc` or
+  `--login` (`sreg login --deprecate <eco>:<package>@<version>`). `sreg whoami` shows the role.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

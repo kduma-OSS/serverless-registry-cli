@@ -1,10 +1,10 @@
-//! `sreg yank` and `sreg delete` (admin).
+//! `sreg yank`, `sreg deprecate` and `sreg delete` (admin).
 
 use anyhow::bail;
 use sreg_core::login::{LoginPurpose, PackageScope};
 use sreg_core::{Client, Ecosystem};
 
-use crate::cli::{DeleteArgs, GlobalArgs, OidcArgs, VersionArgs};
+use crate::cli::{DeleteArgs, DeprecateArgs, GlobalArgs, OidcArgs, VersionArgs};
 use crate::context;
 use crate::output::Output;
 use crate::prompt;
@@ -26,6 +26,44 @@ pub async fn yank(global: &GlobalArgs, out: &Output, args: &VersionArgs) -> anyh
             "Yanked {} {} {}; it is no longer offered for new installs.",
             response.eco, response.name, response.version.version
         );
+    })
+}
+
+pub async fn deprecate(
+    global: &GlobalArgs,
+    out: &Output,
+    args: &DeprecateArgs,
+) -> anyhow::Result<()> {
+    let eco = Ecosystem::from(args.eco);
+    let purpose = LoginPurpose::Deprecate {
+        scopes: vec![PackageScope {
+            eco,
+            package: args.name.clone(),
+            version: Some(args.version.clone()),
+        }],
+    };
+    let client = client(global, &args.oidc, purpose).await?;
+    let response = match &args.message {
+        Some(message) if !args.undeprecate => {
+            client
+                .deprecate(eco, &args.name, &args.version, message)
+                .await?
+        }
+        _ => client.undeprecate(eco, &args.name, &args.version).await?,
+    };
+
+    out.emit(&response, || {
+        if response.version.deprecated.is_some() {
+            println!(
+                "Deprecated {} {} {}; it stays installable.",
+                response.eco, response.name, response.version.version
+            );
+        } else {
+            println!(
+                "Removed the deprecation of {} {} {}.",
+                response.eco, response.name, response.version.version
+            );
+        }
     })
 }
 

@@ -1,11 +1,11 @@
-//! `sreg yank` and `sreg delete` against a mock registry.
+//! `sreg yank`, `sreg deprecate` and `sreg delete` against a mock registry.
 
 mod common;
 
 use common::{error, json, sreg, sreg_with, stdout_json};
 use predicates::prelude::*;
 use serde_json::json;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -55,6 +55,140 @@ async fn yank_json_prints_the_response() {
     let body = stdout_json(&assert);
     assert_eq!(body["yanked"], true);
     assert_eq!(body["version"], "1.2.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deprecate_posts_the_message_to_the_encoded_version_path() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/deprecate"))
+        .and(body_json(json!({ "message": "Use 2.4.0" })))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+                "published": "2026-10-28T10:12:00Z", "yanked": false,
+                "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z" },
+                "files": []
+            }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let assert = sreg(
+        &server,
+        &[
+            "deprecate",
+            "npm",
+            "@acme/sdk",
+            "2.3.1",
+            "--message",
+            "Use 2.4.0",
+            "--json",
+        ],
+    )
+    .await
+    .success();
+    assert_eq!(stdout_json(&assert)["deprecated"]["message"], "Use 2.4.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deprecate_prints_a_summary_and_reports_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/composer/acme%2Fsdk/1.0.0/deprecate"))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "composer", "name": "acme/sdk", "version": "1.0.0",
+                "published": "2026-10-28T10:12:00Z", "yanked": false,
+                "deprecated": { "message": "old", "at": "2026-10-29T10:00:00Z" },
+                "files": []
+            }),
+        ))
+        .mount(&server)
+        .await;
+    sreg(
+        &server,
+        &["deprecate", "composer", "acme/sdk", "1.0.0", "-m", "old"],
+    )
+    .await
+    .success()
+    .stdout(predicate::str::contains(
+        "Deprecated composer acme/sdk 1.0.0; it stays installable.",
+    ));
+
+    let denied = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(403, "forbidden", "outside the grants"))
+        .mount(&denied)
+        .await;
+    sreg(&denied, &["deprecate", "npm", "p", "1.0.0", "-m", "x"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("outside the grants"));
+    let missing = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(error(404, "not_found", "version not found"))
+        .mount(&missing)
+        .await;
+    sreg(
+        &missing,
+        &["deprecate", "npm", "p", "9.9.9", "--undeprecate"],
+    )
+    .await
+    .code(1)
+    .stderr(predicate::str::contains("version not found"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undeprecate_deletes_the_deprecation() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v1/packages/nuget/acme.sdk/1.0.0/deprecate"))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "nuget", "name": "acme.sdk", "version": "1.0.0",
+                "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+            }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    sreg(
+        &server,
+        &["deprecate", "nuget", "acme.sdk", "1.0.0", "--undeprecate"],
+    )
+    .await
+    .success()
+    .stdout(predicate::str::contains(
+        "Removed the deprecation of nuget acme.sdk 1.0.0",
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deprecate_needs_a_message_or_undeprecate() {
+    let server = MockServer::start().await;
+    sreg(&server, &["deprecate", "npm", "@acme/sdk", "2.3.1"])
+        .await
+        .failure();
+    sreg(
+        &server,
+        &[
+            "deprecate",
+            "npm",
+            "@acme/sdk",
+            "2.3.1",
+            "-m",
+            "x",
+            "--undeprecate",
+        ],
+    )
+    .await
+    .failure();
 }
 
 #[tokio::test(flavor = "multi_thread")]

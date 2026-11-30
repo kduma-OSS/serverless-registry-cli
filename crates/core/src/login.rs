@@ -27,7 +27,7 @@ pub struct PublishScope {
     pub version: String,
 }
 
-/// A package, or one version of it, a yank or delete login approves.
+/// A package, or one version of it, a yank, delete or deprecate login approves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageScope {
     /// Ecosystem of the package.
@@ -65,6 +65,11 @@ pub enum LoginPurpose {
     },
     /// An admin token that may yank exactly these versions.
     Yank {
+        /// The versions to approve; each needs a `version`.
+        scopes: Vec<PackageScope>,
+    },
+    /// An admin token that may deprecate (or clear the deprecation of) exactly these versions.
+    Deprecate {
         /// The versions to approve; each needs a `version`.
         scopes: Vec<PackageScope>,
     },
@@ -106,6 +111,11 @@ impl LoginPurpose {
             },
             LoginPurpose::Yank { scopes } => CreateBody {
                 purpose: "yank",
+                eco: None,
+                scopes: Some(ScopesBody::Package(scopes)),
+            },
+            LoginPurpose::Deprecate { scopes } => CreateBody {
+                purpose: "deprecate",
                 eco: None,
                 scopes: Some(ScopesBody::Package(scopes)),
             },
@@ -291,6 +301,20 @@ mod tests {
             serde_json::to_value(yank.body()).unwrap(),
             serde_json::json!({
                 "purpose": "yank",
+                "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+            })
+        );
+        let deprecate = LoginPurpose::Deprecate {
+            scopes: vec![PackageScope {
+                eco: Ecosystem::Npm,
+                package: "@acme/sdk".into(),
+                version: Some("2.3.1".into()),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(deprecate.body()).unwrap(),
+            serde_json::json!({
+                "purpose": "deprecate",
                 "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
             })
         );
