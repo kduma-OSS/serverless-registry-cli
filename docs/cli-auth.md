@@ -8,7 +8,8 @@ command (Swift), or `settings.xml` and Gradle snippets (Maven).
 
 Generic packages have no package manager:
 `sreg generic get <name> [<version>|<constraint>|latest] [--label k=v]... [--sole]` uses
-`--token` / `REGISTRY_TOKEN` (or `--oidc [--oidc-project <PROJECT>]`) directly. The publish commands take
+`--token` / `REGISTRY_TOKEN` (or `--oidc [--oidc-project <PROJECT>]`) directly; without any
+token it reads the registry's public feed (`/public/generic/…`) and says so on stderr. The publish commands take
 the same `--oidc [--oidc-project <PROJECT>]` pair; only `sreg auth` calls it `--project`.
 
 ```text

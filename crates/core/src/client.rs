@@ -202,8 +202,21 @@ impl Client {
         self.token.as_deref()
     }
 
+    /// The URL of a generic feed path: under `/generic`, or, for a client without a token,
+    /// under the public feed `/public/generic` (docs/api.md 7.4 and 13).
+    fn generic_url(&self, rest: &[&str]) -> Result<Url> {
+        let mut segments = if self.token.is_some() {
+            vec!["generic"]
+        } else {
+            vec!["public", "generic"]
+        };
+        segments.extend_from_slice(rest);
+        self.url(&segments)
+    }
+
     /// `GET <registry>/generic/<name>/<version>` (or `/latest`): one version of a
-    /// generic package from the generic feed.
+    /// generic package from the generic feed; without a token, from the public feed
+    /// `<registry>/public/generic/…`.
     ///
     /// The package name is one path segment, so the `/` of a grouped name is sent as
     /// `%2F` (`/generic/acme%2Fplugin-foo/latest`). `query` adds the filters; with
@@ -214,13 +227,14 @@ impl Client {
         version: &str,
         query: &GenericQuery<'_>,
     ) -> Result<GenericFeedVersion> {
-        let mut url = self.url(&["generic", name, version])?;
+        let mut url = self.generic_url(&[name, version])?;
         query.apply(&mut url);
         self.send_to(Method::GET, url, None, self.retry, None).await
     }
 
     /// The URL of `GET <registry>/generic/<name>/<version>/-/download` (`<version>` may be
-    /// `latest`), which redirects to the single file selected by `query`'s labels.
+    /// `latest`; under `/public/generic` without a token), which redirects to the single
+    /// file selected by `query`'s labels.
     ///
     /// Fetch it with [`Downloader::resolve_sole`](crate::download::Downloader::resolve_sole),
     /// which reads the redirect instead of following it.
@@ -230,7 +244,7 @@ impl Client {
         version: &str,
         query: &GenericQuery<'_>,
     ) -> Result<Url> {
-        let mut url = self.url(&["generic", name, version, "-", "download"])?;
+        let mut url = self.generic_url(&[name, version, "-", "download"])?;
         query.apply(&mut url);
         Ok(url)
     }
