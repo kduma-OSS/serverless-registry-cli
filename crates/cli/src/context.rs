@@ -74,6 +74,7 @@ pub async fn client_with_login(
     )?)
 }
 
+#[cfg(feature = "generic")]
 /// Whether a token is configured: a non-empty `--token`/`REGISTRY_TOKEN` or credentials in
 /// the registry URL.
 pub fn has_token(global: &GlobalArgs, registry: &RegistryUrl) -> bool {
@@ -84,6 +85,7 @@ pub fn has_token(global: &GlobalArgs, registry: &RegistryUrl) -> bool {
         || registry.token.is_some()
 }
 
+#[cfg(feature = "generic")]
 /// The client of a read that the public feed can serve (`sreg generic get`, docs/api.md
 /// 7.4): authenticated like [`client_with`] when a token is configured or `oidc` is set,
 /// otherwise without credentials, which reads the public entry point `/public/…`; the
