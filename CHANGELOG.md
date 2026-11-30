@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-11-30
-
 ### Added
 
 - `sreg deprecate <eco> <name> <version> --message <text>` (and `--undeprecate`) marks a
@@ -16,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (npm, NuGet, the generic feed) show the message. It works with an admin, or a credential with
   the new `deprecate` role whose grants cover the version, using a token, `--oidc` or
   `--login` (`sreg login --deprecate <eco>:<package>@<version>`). `sreg whoami` shows the role.
+
+## [0.5.0] - 2026-11-30
+
+### Added
 
 - Grants carry the registry's `dependency` flag (a package granted as a dependency of other
   packages): the API models keep it, and the grant shorthand takes a final `:dependency`
