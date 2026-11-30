@@ -241,7 +241,7 @@ way, and a login token carries only the role it was approved for (2.6). A cookie
 never carries `publish`.
 
 A `read` credential with `include_public: true` (6.13, 6.15) reads with its own `read` grants
-plus the public grants (6.24), as stored: on the native read protocols (sections 8–12) and in
+plus the public grants (6.24) and those of every public repository (6.26), as stored: on the native read protocols (sections 8–12) and in
 the package listings (6.6, 6.7). It applies only when the authenticating secret's scope includes
 `read`; it changes nothing for `admin` (which sees everything), for the listings of `yank` and
 `delete` and for login tokens limited to `scopes` or `ops`. `whoami` reports the flag (6.3);
@@ -743,6 +743,11 @@ packages depend on, as long as they are in this registry:
 | POST   | `/api/v1/bucket/accept`                                    | `admin`                           | 6.23    |
 | GET    | `/api/v1/public-access`                                    | `admin`                           | 6.24    |
 | PUT    | `/api/v1/public-access`                                    | `admin`                           | 6.25    |
+| GET    | `/api/v1/public-repositories`                              | `admin`                           | 6.26    |
+| POST   | `/api/v1/public-repositories`                              | `admin`                           | 6.27    |
+| GET    | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.28    |
+| PATCH  | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.29    |
+| DELETE | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.30    |
 
 ### 6.1 Auth entry identifiers
 
@@ -1929,6 +1934,61 @@ dependency graphs cannot be read after the write, the response has `dependencies
 an error.
 Response `200`: the new `PublicAccess` (6.24). Errors: `400 invalid_request`.
 
+### 6.26 `GET /api/v1/public-repositories`
+
+Role `admin`. The public repositories on domains of their own (13.3), sorted by `id`:
+
+```json
+{
+  "repositories": [
+    {
+      "id": "acme-sdk",
+      "name": "Acme SDK",
+      "hosts": ["sdk.example.com"],
+      "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": false }]
+    }
+  ]
+}
+```
+
+```ts
+interface PublicRepository {
+  id: string; // slug [a-z0-9][a-z0-9-]{1,62}
+  name: string; // 1 to 60 characters; default the id
+  hosts: string[]; // 1 to 10 lower-case host names (a port only for local development)
+  grants: Grant[]; // like the public grants (6.25): `transitive` defaults to false
+}
+```
+
+### 6.27 `POST /api/v1/public-repositories`
+
+Role `admin`. Creates a public repository: `id` and `hosts` are required, `name` and `grants`
+optional (default the id and `[]`); `dependencies` is accepted and ignored. A host is a bare
+host name with an optional port, stored the way it appears in request URLs: trimmed, lower
+case, an international name in punycode, without a trailing dot and without the default port
+(`:443`); a scheme, path or credentials is `400`. It must not be the host of `PUBLIC_URL` (or of
+the request, without it) nor a host of another repository. An installation has at most 50 repositories. Response `201`:
+`{ "repository": PublicRepository, "dependencies": PublicDependency[] }` (the dependencies
+as in 6.24, for the repository's grants). Errors: `400 invalid_request` (also for an `id` that
+exists).
+
+### 6.28 `GET /api/v1/public-repositories/<id>`
+
+Role `admin`. Response `200`: `{ "repository", "dependencies" }` as in 6.27. Errors:
+`404 not_found`.
+
+### 6.29 `PATCH /api/v1/public-repositories/<id>`
+
+Role `admin`. Replaces the fields given of `name`, `hosts` and `grants` (validated as in
+6.27); `id` cannot change, `dependencies` is ignored, any other field is
+`400 invalid_request`. Response `200` as in 6.28. Errors: `400 invalid_request`,
+`404 not_found`.
+
+### 6.30 `DELETE /api/v1/public-repositories/<id>`
+
+Role `admin`. Deletes the repository; its hosts stop serving packages within the latency of
+6.24. Response `200`: `{ "id": "<id>", "deleted": true }`. Errors: `404 not_found`.
+
 ## 7. Client behaviour
 
 ### 7.1 Configuration
@@ -2742,6 +2802,29 @@ least one public grant, 6.24): otherwise every `/public/…` path answers `404 n
 | Swift    | `swift package-registry set <PUBLIC_URL>/public/swift --scope <scope>`, no login         | release URLs and `Link` headers point under `/public/swift/`; `POST /public/swift/login` answers `200`                                    |
 | Maven    | a repository with the URL `<PUBLIC_URL>/public/maven` and no `<server>` credentials      | none (`maven-metadata.xml` carries no URLs)                                                                                               |
 | generic  | any HTTP client without `Authorization`; `sreg generic get` without a token (7.4)        | file `url`s point under `/public/generic/`                                                                                                |
+
+### 13.3 Public repositories on their own hosts
+
+A request whose host is one of a public repository's (6.26) is served as that repository's,
+whatever its path:
+
+- `/<eco><rest>` and `/public/<eco><rest>` are the request `/<eco><rest>` of sections 8–12 made
+  by the repository's anonymous identity, whose `read` grants are its grants, with every rule
+  of 13.1 and 13.2, except that the URLs in responses are on the repository's host,
+  `https://<host>/<eco>…` (and cargo's `dl` and `api` there). Clients configure, for example,
+  `https://<host>/composer`, `sparse+https://<host>/cargo/index/` or `https://<host>/maven`; the
+  form with `/public` works too.
+- `/api/v1/…` answers `404 not_found` (also while the bucket check fails); the panel's sign-in
+  and administration do not exist there.
+- When the list of repositories cannot be read, a request whose host is not `PUBLIC_URL`'s
+  answers `503 provider_unavailable` rather than being served as the registry's.
+- `/` and `/packages/<eco>/<name>[/<version>[/files/<file>]]` are the repository's landing page
+  and the pages of its packages, for anyone.
+
+A repository without grants answers `404` on every protocol path. Its pages show client
+configuration for the root of its host. Like every page of the panel they carry
+`<meta name="robots" content="noindex, nofollow">`, and `robots.txt` stays `Disallow: /`. `include_public` (2.4) adds
+the grants of every repository to a credential's own.
 
 A consumer that needs private and public packages uses its credential on the private routes,
 with `include_public` (2.4), rather than mixing both entry points: npm and SwiftPM map a scope
