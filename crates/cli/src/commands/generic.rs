@@ -158,7 +158,7 @@ pub async fn get(global: &GlobalArgs, out: &Output, args: &GenericGetArgs) -> an
         };
         context::client_with_login(global, &purpose).await?
     } else {
-        context::client_with(global, args.oidc.oidc, args.oidc.project.as_deref()).await?
+        context::client_or_public(global, args.oidc.oidc, args.oidc.project.as_deref()).await?
     };
     if args.sole {
         return get_sole(&client, out, args, requested, &query).await;

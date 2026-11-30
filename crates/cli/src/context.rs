@@ -74,7 +74,34 @@ pub async fn client_with_login(
     )?)
 }
 
-/// A client without credentials, for `GET /api/v1/version`.
+/// Whether a token is configured: a non-empty `--token`/`REGISTRY_TOKEN` or credentials in
+/// the registry URL.
+pub fn has_token(global: &GlobalArgs, registry: &RegistryUrl) -> bool {
+    global
+        .token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty())
+        || registry.token.is_some()
+}
+
+/// The client of a read that the public feed can serve (`sreg generic get`, docs/api.md
+/// 7.4): authenticated like [`client_with`] when a token is configured or `oidc` is set,
+/// otherwise without credentials, which reads the public entry point `/public/…`; the
+/// latter is said on stderr, since a token secret that is empty by mistake ends up there.
+pub async fn client_or_public(
+    global: &GlobalArgs,
+    oidc: bool,
+    project: Option<&str>,
+) -> anyhow::Result<Client> {
+    let registry = registry(global)?;
+    if oidc || has_token(global, &registry) {
+        return client_with(global, oidc, project).await;
+    }
+    eprintln!("no token: reading the public feed");
+    anonymous_client(registry.base)
+}
+
+/// A client without credentials, for `GET /api/v1/version` and the public feed.
 pub fn anonymous_client(registry: Url) -> anyhow::Result<Client> {
     Ok(Client::new(registry, None, CLIENT_VERSION)?)
 }

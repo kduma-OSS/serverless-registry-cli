@@ -911,3 +911,127 @@ async fn sole_fails_when_no_file_matches() {
     .code(1)
     .stderr(predicate::str::contains("no file matches the labels"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_without_a_token_reads_the_public_feed() {
+    let registry = MockServer::start().await;
+    let storage = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/public/generic/tools%2Fcli/latest"))
+        .respond_with(json(
+            200,
+            json!({
+                "name": "tools/cli", "version": "1.0.0", "published": "2026-10-28T10:12:00Z",
+                "yanked": false, "meta": {},
+                "files": [{
+                    "name": "cli-linux.tar.gz", "size": 5, "sha256": HELLO_SHA256,
+                    "labels": { "os": "linux" },
+                    "url": format!("{}/public/generic/tools%2Fcli/1.0.0/cli-linux.tar.gz", registry.uri())
+                }]
+            }),
+        ))
+        .mount(&registry)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/public/generic/tools%2Fcli/1.0.0/cli-linux.tar.gz"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header(
+                "location",
+                format!(
+                    "{}/bucket/cli-linux.tar.gz?X-Amz-Signature=s",
+                    storage.uri()
+                )
+                .as_str(),
+            ),
+        )
+        .mount(&registry)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bucket/cli-linux.tar.gz"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(&b"hello"[..]))
+        .mount(&storage)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("downloads");
+
+    common::sreg_with(
+        &registry,
+        &[
+            "generic",
+            "get",
+            "tools/cli",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &[("REGISTRY_TOKEN", "")],
+    )
+    .await
+    .success()
+    .stdout(predicate::str::contains("cli-linux.tar.gz"))
+    .stderr(predicate::str::contains(
+        "no token: reading the public feed",
+    ));
+
+    assert_eq!(
+        std::fs::read(out.join("cli-linux.tar.gz")).unwrap(),
+        b"hello"
+    );
+    for request in registry.received_requests().await.unwrap() {
+        assert!(
+            request.headers.get("authorization").is_none(),
+            "{}",
+            request.url
+        );
+        assert!(
+            request.url.path().starts_with("/public/generic/"),
+            "{}",
+            request.url
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_without_a_token_reports_a_package_that_is_not_public() {
+    let registry = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/public/generic/tools%2Fsecret/latest"))
+        .respond_with(error(404, "not_found", "Not found."))
+        .mount(&registry)
+        .await;
+
+    common::sreg_with(
+        &registry,
+        &["generic", "get", "tools/secret"],
+        &[("REGISTRY_TOKEN", "")],
+    )
+    .await
+    .failure()
+    .stderr(predicate::str::contains(
+        "no token: reading the public feed",
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sole_without_a_token_uses_the_public_download() {
+    let registry = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/public/generic/tools%2Fcli/latest/-/download"))
+        .respond_with(error(404, "not_found", "Not found."))
+        .mount(&registry)
+        .await;
+
+    common::sreg_with(
+        &registry,
+        &["generic", "get", "tools/cli", "--sole"],
+        &[("REGISTRY_TOKEN", "")],
+    )
+    .await
+    .failure();
+    let requests = registry.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].url.path(),
+        "/public/generic/tools%2Fcli/latest/-/download"
+    );
+    assert!(requests[0].headers.get("authorization").is_none());
+}
