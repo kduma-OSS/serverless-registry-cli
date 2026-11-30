@@ -627,7 +627,7 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   the public grants (6.24), the package is granted as a dependency of other packages. The grant
   opens exactly what it says, like any other; only the listings change: a package that only
   dependency grants cover carries `dependency: true` in the package listings (6.6, 6.7), the
-  panel's lists show it on request only, and it appears in the `dependencies` of the packages
+  panel's lists leave it out, and it appears in the `dependencies` of the packages
   whose visible versions depend on it. "Add to public" (6.24) adds dependency grants.
 - A credential without a grant for an ecosystem has no access to it. For `read` a grant means
   "may install", for `publish` "may publish", for `yank` "may yank" and for `delete` "may
