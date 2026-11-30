@@ -28,7 +28,9 @@ pub enum Kind {
     Yank,
     /// May delete the versions covered by its grants.
     Delete,
-    /// May administer the registry (and yank and delete anywhere).
+    /// May deprecate the versions covered by its grants.
+    Deprecate,
+    /// May administer the registry (and yank, delete and deprecate anywhere).
     Admin,
 }
 
@@ -40,6 +42,7 @@ impl Kind {
             Kind::Publish => "publish",
             Kind::Yank => "yank",
             Kind::Delete => "delete",
+            Kind::Deprecate => "deprecate",
             Kind::Admin => "admin",
         }
     }
@@ -170,6 +173,9 @@ pub struct Access {
     /// Grants of the `delete` role; absent when the token may not delete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete: Option<Vec<Grant>>,
+    /// Grants of the `deprecate` role; absent when the token may not deprecate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecate: Option<Vec<Grant>>,
 }
 
 /// `GET /api/v1/whoami`.
@@ -178,7 +184,7 @@ pub struct Whoami {
     /// `[<source>.]<project>` of the credential.
     pub project: String,
     /// Legacy view of the roles: `admin` when the token may administer, otherwise `read` when it
-    /// may read, otherwise `publish`, `yank` or `delete` (in that order).
+    /// may read, otherwise `publish`, `yank`, `delete` or `deprecate` (in that order).
     pub kind: Kind,
     /// Legacy view of the grants: those of `kind`; empty for `admin`.
     pub grants: Vec<Grant>,
@@ -192,16 +198,17 @@ pub struct Whoami {
     /// A publish login token only: the package versions it may publish, and nothing else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<PublishScope>,
-    /// A yank or delete login token only: the operations it may perform, and nothing else.
+    /// A yank, delete or deprecate login token only: the operations it may perform, and nothing
+    /// else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ops: Vec<TokenOperation>,
 }
 
-/// An operation a yank or delete login token was approved for (`ops` of
+/// An operation a yank, delete or deprecate login token was approved for (`ops` of
 /// `GET /api/v1/whoami`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenOperation {
-    /// `yank` or `delete`.
+    /// `yank`, `delete` or `deprecate`.
     pub op: String,
     /// Ecosystem of the package.
     pub eco: Ecosystem,
@@ -219,6 +226,7 @@ impl Access {
             && self.publish.is_none()
             && self.yank.is_none()
             && self.delete.is_none()
+            && self.deprecate.is_none()
     }
 }
 
@@ -233,7 +241,7 @@ impl Whoami {
     }
 
     /// The grants of each of the token's roles that carries grants (`admin` has none), in
-    /// `read`, `publish`, `yank`, `delete` order. A registry that does not send `access` is older than
+    /// `read`, `publish`, `yank`, `delete`, `deprecate` order. A registry that does not send `access` is older than
     /// credential roles: its legacy `grants` are reported under `kind`, which then is a
     /// single role, so an `admin` has none.
     pub fn role_grants(&self) -> Vec<(Kind, &[Grant])> {
@@ -255,6 +263,9 @@ impl Whoami {
         }
         if let Some(grants) = &self.access.delete {
             out.push((Kind::Delete, grants.as_slice()));
+        }
+        if let Some(grants) = &self.access.deprecate {
+            out.push((Kind::Deprecate, grants.as_slice()));
         }
         out
     }
@@ -394,6 +405,17 @@ pub struct FileEntry {
     pub labels: BTreeMap<String, String>,
 }
 
+/// The deprecation of a version: the warning and who set it, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deprecation {
+    /// The warning shown to clients.
+    pub message: String,
+    /// When it was set (RFC 3339).
+    pub at: String,
+    /// `[<source>.]<project>` of the credential that set it.
+    pub by: String,
+}
+
 /// One version of a package (`PackageVersion`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionEntry {
@@ -403,6 +425,9 @@ pub struct VersionEntry {
     pub published: String,
     /// Whether the version is yanked.
     pub yanked: bool,
+    /// Why the version is deprecated; absent while it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<Deprecation>,
     /// Files of the version.
     pub files: Vec<FileEntry>,
 }
@@ -447,6 +472,18 @@ pub struct YankResponse {
     /// Package name.
     pub name: String,
     /// The yanked version.
+    #[serde(flatten)]
+    pub version: VersionEntry,
+}
+
+/// `POST` and `DELETE /api/v1/packages/<eco>/<name>/<version>/deprecate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeprecateResponse {
+    /// Ecosystem of the package.
+    pub eco: Ecosystem,
+    /// Package name.
+    pub name: String,
+    /// The version, with its deprecation while it is set.
     #[serde(flatten)]
     pub version: VersionEntry,
 }
@@ -1651,6 +1688,24 @@ mod tests {
         .unwrap();
         assert_eq!(response.token.as_deref(), Some("p1:supersecret"));
         assert!(!format!("{response:?}").contains("supersecret"));
+    }
+
+    #[test]
+    fn deprecate_response_carries_the_deprecation() {
+        let response: DeprecateResponse = serde_json::from_value(json!({
+            "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+            "published": "2026-10-28T10:12:00Z", "yanked": false,
+            "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z", "by": "ops" },
+            "files": []
+        }))
+        .unwrap();
+        assert_eq!(response.version.deprecated.unwrap().message, "Use 2.4.0");
+        let plain: DeprecateResponse = serde_json::from_value(json!({
+            "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+            "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+        }))
+        .unwrap();
+        assert!(plain.version.deprecated.is_none());
     }
 
     #[test]

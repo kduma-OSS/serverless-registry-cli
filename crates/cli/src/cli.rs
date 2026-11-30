@@ -119,6 +119,10 @@ pub enum Command {
     /// Yank a version so it is no longer offered for new installs (admin or yank role)
     Yank(VersionArgs),
 
+    /// Deprecate a version with a message, or with --undeprecate remove the deprecation; it
+    /// stays installable (admin or deprecate role)
+    Deprecate(DeprecateArgs),
+
     /// Delete a version, or with --all a whole package, from the registry (admin or delete role)
     Delete(DeleteArgs),
 
@@ -170,6 +174,7 @@ impl Command {
             } => "maven publish",
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
+            Command::Deprecate(_) => "deprecate",
             Command::Delete(_) => "delete",
             Command::Auth(_) => "auth",
             Command::Login(_) => "login",
@@ -554,6 +559,36 @@ pub struct VersionArgs {
 }
 
 #[derive(Args)]
+pub struct DeprecateArgs {
+    /// Ecosystem of the package
+    #[arg(value_enum)]
+    pub eco: PackageEcosystemArg,
+
+    /// Package name
+    pub name: String,
+
+    /// Version
+    pub version: String,
+
+    /// The warning shown to clients that support it (npm, NuGet, the generic feed)
+    #[arg(
+        long,
+        short = 'm',
+        value_name = "TEXT",
+        required_unless_present = "undeprecate",
+        conflicts_with = "undeprecate"
+    )]
+    pub message: Option<String>,
+
+    /// Remove the deprecation of the version
+    #[arg(long)]
+    pub undeprecate: bool,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+#[derive(Args)]
 pub struct DeleteArgs {
     /// Ecosystem of the package
     #[arg(value_enum)]
@@ -623,9 +658,19 @@ pub struct LoginArgs {
     #[arg(
         long = "yank",
         value_name = "ECO:PACKAGE@VERSION",
-        conflicts_with_all = ["publish", "delete", "delete_package"]
+        conflicts_with_all = ["publish", "delete", "delete_package", "deprecate"]
     )]
     pub yank: Vec<String>,
+
+    /// Ask for an admin token that may deprecate (or clear the deprecation of) this package
+    /// version (repeatable), written <ecosystem>:<package>@<version>; cannot be combined with
+    /// --publish, --yank or --delete
+    #[arg(
+        long = "deprecate",
+        value_name = "ECO:PACKAGE@VERSION",
+        conflicts_with_all = ["publish", "yank", "delete", "delete_package"]
+    )]
+    pub deprecate: Vec<String>,
 
     /// Ask for an admin token that may delete this package version (repeatable), written
     /// <ecosystem>:<package>@<version>; cannot be combined with --publish or --yank

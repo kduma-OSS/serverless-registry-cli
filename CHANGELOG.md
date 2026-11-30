@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sreg deprecate <eco> <name> <version> --message <text>` (and `--undeprecate`) marks a
+  version deprecated without yanking it: it stays installable and clients that support it
+  (npm, NuGet, the generic feed) show the message. It works with an admin, or a credential with
+  the new `deprecate` role whose grants cover the version, using a token, `--oidc` or
+  `--login` (`sreg login --deprecate <eco>:<package>@<version>`). `sreg whoami` shows the role.
+
 - The `yank` and `delete` roles of the registry: `sreg yank` and `sreg delete` work with a
   token (a `key`, a GitHub Actions `gh` secret or a browser login) of a credential that holds
   the role and whose grants cover the version, not only with an admin. `sreg whoami` shows

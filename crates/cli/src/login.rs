@@ -48,6 +48,9 @@ fn describe(purpose: &LoginPurpose) -> String {
             text
         }
         LoginPurpose::Yank { scopes } => list("Requesting an admin token to YANK:", scopes),
+        LoginPurpose::Deprecate { scopes } => {
+            list("Requesting an admin token to DEPRECATE:", scopes)
+        }
         LoginPurpose::Delete { scopes } => list("Requesting an admin token to DELETE:", scopes),
     }
 }

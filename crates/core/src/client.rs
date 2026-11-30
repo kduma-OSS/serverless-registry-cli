@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::models::{
     AddSecretRequest, AddSecretResponse, CreateCredentialRequest, CreateCredentialResponse,
     Credential, CredentialList, DeleteCredentialResponse, DeletePackageResponse,
-    DeleteVersionResponse, ErrorBody, ExpireSecretRequest, ExpireSecretResponse,
+    DeleteVersionResponse, DeprecateResponse, ErrorBody, ExpireSecretRequest, ExpireSecretResponse,
     GenericAmbiguousBody, GenericFeedVersion, Grant, PackageEntry, PackageList,
     PublishCommitRequest, PublishCommitResponse, PublishInitRequest, PublishInitResponse,
     ReindexResponse, UpdateCredentialRequest, UpdateGrantsRequest, UpdateSecretRequest,
@@ -324,6 +324,36 @@ impl Client {
     pub async fn yank(&self, eco: Ecosystem, name: &str, version: &str) -> Result<YankResponse> {
         self.post::<_, ()>(&["packages", eco.as_str(), name, version, "yank"], None)
             .await
+    }
+
+    /// `POST /api/v1/packages/<eco>/<name>/<version>/deprecate`.
+    pub async fn deprecate(
+        &self,
+        eco: Ecosystem,
+        name: &str,
+        version: &str,
+        message: &str,
+    ) -> Result<DeprecateResponse> {
+        let body = serde_json::json!({ "message": message });
+        self.post(
+            &["packages", eco.as_str(), name, version, "deprecate"],
+            Some(&body),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/packages/<eco>/<name>/<version>/deprecate`.
+    pub async fn undeprecate(
+        &self,
+        eco: Ecosystem,
+        name: &str,
+        version: &str,
+    ) -> Result<DeprecateResponse> {
+        self.delete::<_, ()>(
+            &["packages", eco.as_str(), name, version, "deprecate"],
+            None,
+        )
+        .await
     }
 
     /// `DELETE /api/v1/packages/<eco>/<name>/<version>`.
