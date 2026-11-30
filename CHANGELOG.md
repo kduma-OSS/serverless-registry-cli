@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Release builds for Apple Silicon macOS run on the `macos-15` runner; GitHub retired
+  `macos-14`, which `dist` uses by default, so the `aarch64-apple-darwin` build failed.
+
 ## [0.5.0-beta.1] - 2026-11-30
 
 ### Added
