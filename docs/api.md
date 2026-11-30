@@ -752,6 +752,7 @@ packages depend on, as long as they are in this registry:
 | POST   | `/api/v1/bucket/accept`                                    | `admin`                           | 6.23    |
 | GET    | `/api/v1/public-access`                                    | `admin`                           | 6.24    |
 | PUT    | `/api/v1/public-access`                                    | `admin`                           | 6.25    |
+| DELETE | `/api/v1/public-access`                                    | `admin`                           | 6.25.1  |
 | GET    | `/api/v1/public-repositories`                              | `admin`                           | 6.26    |
 | POST   | `/api/v1/public-repositories`                              | `admin`                           | 6.27    |
 | GET    | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.28    |
@@ -1945,6 +1946,13 @@ It works while the bucket check fails, so an admin can always turn public access
 dependency graphs cannot be read after the write, the response has `dependencies: []` rather than
 an error.
 Response `200`: the new `PublicAccess` (6.24). Errors: `400 invalid_request`.
+
+### 6.25.1 `DELETE /api/v1/public-access`
+
+Role `admin`. No body. Removes every public grant, which turns the default public registry off:
+every `/public/…` path of this host answers `404`. The public repositories (6.26) are not
+affected. It is idempotent: when the default registry is off already it answers the same.
+Response `200`: `{ "grants": [], "dependencies": [] }`.
 
 ### 6.26 `GET /api/v1/public-repositories`
 
