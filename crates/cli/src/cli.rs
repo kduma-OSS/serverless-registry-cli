@@ -501,6 +501,8 @@ pub struct GenericPublishArgs {
     pub oidc: OidcArgs,
 }
 
+/// Downloads the files of a generic package version. Without a token (no --token, an unset or
+/// empty REGISTRY_TOKEN, no --oidc or --login) it reads the registry's public feed.
 #[cfg(feature = "generic")]
 #[derive(Args)]
 pub struct GenericGetArgs {

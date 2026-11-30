@@ -65,21 +65,27 @@ pub struct Grant {
     /// `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transitive: Option<bool>,
+    /// Whether the package is granted as a dependency of other packages (`read` and public
+    /// grants): the registry lists it under the packages that need it. The registry returns it
+    /// only when `true`; `None` and `Some(false)` mean the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<bool>,
 }
 
 impl Grant {
-    /// Parses the CLI shorthand `eco:package[:versions[:transitive]]`.
+    /// Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`.
     ///
     /// The value is split at the first two `:` (for maven, whose package names contain one
     /// `:`, at the first three), so the version constraint may itself contain colons or
     /// commas (`cargo:acme-core:>=1.4, <2`). `versions` defaults to `*`. A rest ending in
     /// `:true` or `:false` sets `transitive`, which is otherwise left to the registry's
-    /// default (`true`).
+    /// default (`true`); a final `:dependency` (also right after the package) marks a
+    /// dependency grant.
     pub fn parse_shorthand(value: &str) -> Result<Self> {
         let invalid = |reason: &str| {
             Error::InvalidInput(format!(
                 "invalid grant `{value}`: {reason}; expected \
-                 <eco>:<package>[:<versions>[:<transitive>]]"
+                 <eco>:<package>[:<versions>[:<transitive>]][:dependency]"
             ))
         };
 
@@ -96,6 +102,14 @@ impl Grant {
         }
         let package = package_parts.join(":");
         let rest = parts.next().unwrap_or("*");
+        let (rest, dependency) = if rest == "dependency" {
+            ("*", Some(true))
+        } else {
+            match rest.strip_suffix(":dependency") {
+                Some(rest) => (rest, Some(true)),
+                None => (rest, None),
+            }
+        };
         let (versions, transitive) = match rest.rsplit_once(':') {
             Some((versions, "true")) => (versions, Some(true)),
             Some((versions, "false")) => (versions, Some(false)),
@@ -120,6 +134,7 @@ impl Grant {
             package,
             versions: versions.to_owned(),
             transitive,
+            dependency,
         })
     }
 }
@@ -127,10 +142,13 @@ impl Grant {
 impl fmt::Display for Grant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}:{}", self.eco, self.package, self.versions)?;
-        match self.transitive {
-            Some(transitive) => write!(f, ":{transitive}"),
-            None => Ok(()),
+        if let Some(transitive) = self.transitive {
+            write!(f, ":{transitive}")?;
         }
+        if self.dependency == Some(true) {
+            f.write_str(":dependency")?;
+        }
+        Ok(())
     }
 }
 
@@ -1065,6 +1083,34 @@ mod tests {
         ] {
             assert_eq!(Grant::parse_shorthand(value).unwrap().to_string(), value);
         }
+    }
+
+    #[test]
+    fn grant_shorthand_marks_dependency_grants() {
+        let grant = Grant::parse_shorthand("npm:@acme/sdk:^2.0:false:dependency").unwrap();
+        assert_eq!(grant.versions, "^2.0");
+        assert_eq!(grant.transitive, Some(false));
+        assert_eq!(grant.dependency, Some(true));
+        assert_eq!(grant.to_string(), "npm:@acme/sdk:^2.0:false:dependency");
+        let bare = Grant::parse_shorthand("maven:com.acme:sdk:dependency").unwrap();
+        assert_eq!(bare.package, "com.acme:sdk");
+        assert_eq!(bare.versions, "*");
+        assert_eq!(bare.dependency, Some(true));
+        assert_eq!(
+            Grant::parse_shorthand("npm:@acme/sdk").unwrap().dependency,
+            None
+        );
+        let json = serde_json::to_value(&bare).unwrap();
+        assert_eq!(json["dependency"], true);
+        let plain: Grant = serde_json::from_value(serde_json::json!({
+            "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": true
+        }))
+        .unwrap();
+        assert_eq!(plain.dependency, None);
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("dependency")
+            .is_none());
     }
 
     #[test]

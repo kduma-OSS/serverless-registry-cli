@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Grants carry the registry's `dependency` flag (a package granted as a dependency of other
+  packages): the API models keep it, and the grant shorthand takes a final `:dependency`
+  (`npm:@acme/core:*:dependency`, also `npm:@acme/core:dependency`).
+- `sreg generic get` without a token reads the registry's public feed (`/public/generic/…`)
+  without an `Authorization` header and says so on stderr ("no token: reading the public
+  feed"), so public packages can be downloaded without credentials. Before, a missing token
+  was an error; a job whose token secret is empty now reads the public feed and fails with
+  the `404` of a package that is not public. Needs a Worker with public access;
+  docs/spec.md and docs/api.md are synced with the Worker.
 - The `yank` and `delete` roles of the registry: `sreg yank` and `sreg delete` work with a
   token (a `key`, a GitHub Actions `gh` secret or a browser login) of a credential that holds
   the role and whose grants cover the version, not only with an admin. `sreg whoami` shows

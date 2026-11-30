@@ -138,6 +138,21 @@ impl<'a> Requested<'a> {
     }
 }
 
+/// Said about a `404` of the public feed: the package may be private, or the registry may
+/// have no public access at all (docs/api.md 13).
+const NOT_PUBLIC: &str = "the package or version is not public, or does not exist (pass --token, \
+     set REGISTRY_TOKEN, or use --oidc or --login to read private packages)";
+
+/// Whether an error chain holds a `404` from the registry.
+fn is_not_found(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<sreg_core::Error>(),
+            Some(sreg_core::Error::Api { status: 404, .. })
+        )
+    })
+}
+
 pub async fn get(global: &GlobalArgs, out: &Output, args: &GenericGetArgs) -> anyhow::Result<()> {
     validate_name(&args.name)?;
     let requested = Requested::parse(&args.version)?;
@@ -158,13 +173,28 @@ pub async fn get(global: &GlobalArgs, out: &Output, args: &GenericGetArgs) -> an
         };
         context::client_with_login(global, &purpose).await?
     } else {
-        context::client_with(global, args.oidc.oidc, args.oidc.project.as_deref()).await?
+        context::client_or_public(global, args.oidc.oidc, args.oidc.project.as_deref()).await?
     };
+    let result = download(&client, out, args, requested, &query).await;
+    match result {
+        Err(err) if client.token().is_none() && is_not_found(&err) => Err(err.context(NOT_PUBLIC)),
+        other => other,
+    }
+}
+
+/// The downloads of `sreg generic get` with a client chosen by [`get`].
+async fn download(
+    client: &Client,
+    out: &Output,
+    args: &GenericGetArgs,
+    requested: Requested<'_>,
+    query: &GenericQuery<'_>,
+) -> anyhow::Result<()> {
     if args.sole {
-        return get_sole(&client, out, args, requested, &query).await;
+        return get_sole(client, out, args, requested, query).await;
     }
     let version = client
-        .generic_version(&args.name, requested.segment(), &query)
+        .generic_version(&args.name, requested.segment(), query)
         .await?;
 
     if out.is_json() {
@@ -190,7 +220,7 @@ pub async fn get(global: &GlobalArgs, out: &Output, args: &GenericGetArgs) -> an
 
     std::fs::create_dir_all(&args.out)
         .with_context(|| format!("failed to create {}", args.out.display()))?;
-    let downloader = Downloader::new(&client)?;
+    let downloader = Downloader::new(client)?;
     for file in &version.files {
         let path = downloader
             .download(file, &args.out)
