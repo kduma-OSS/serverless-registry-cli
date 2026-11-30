@@ -484,6 +484,7 @@ interface Grant {
   package: string; // exact name or a pattern with a trailing "*" (see 5.1)
   versions: string; // version constraint in the ecosystem's syntax, "*" = all
   transitive?: boolean; // default true; only meaningful in "read" grants (see 5.3)
+  dependency?: boolean; // default false, stored only when true; "read" and public grants (see 5.1)
 }
 
 interface KeyAuthEntry {
@@ -589,6 +590,7 @@ interface PublicDependency {
   constraints: string[]; // the declared constraints that lead to it, distinct, as written (maven: see 5.3)
   versions: string[]; // the versions those constraints admit, highest first; never empty
   missing: string[]; // the subset anonymous clients cannot reach yet, highest first; [] = all public
+  requiredBy: string[]; // the public packages whose public versions lead to it, directly or not, sorted
 }
 ```
 
@@ -621,15 +623,22 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   ignored for `publish`, `yank` and `delete` (those always need an explicit grant) and
   meaningless for `admin`, which has no grants. The Worker stores it explicitly (`true` when it was absent)
   and always returns it, in the credentials API as well as in `whoami`.
+- `dependency` (optional boolean, default `false`; returned only when `true`): for `read` and
+  the public grants (6.24), the package is granted as a dependency of other packages. The grant
+  opens exactly what it says, like any other; only the listings change: a package that only
+  dependency grants cover carries `dependency: true` in the package listings (6.6, 6.7), the
+  panel's lists show it on request only, and it appears in the `dependencies` of the packages
+  whose visible versions depend on it. "Add to public" (6.24) adds dependency grants.
 - A credential without a grant for an ecosystem has no access to it. For `read` a grant means
   "may install", for `publish` "may publish", for `yank` "may yank" and for `delete` "may
   delete" the versions it covers (`versions`, as for the other roles). Deleting a whole package
   (6.10) needs a `delete` grant for the package with `versions` `*`, because a narrower
   constraint would not cover versions published later; an `admin` needs no grant.
 
-Shorthand: `eco:package[:versions[:transitive]]`, split at the first two `:` (for maven,
-whose package names contain one `:`, at the first three); `versions` defaults to `*`. When the
-rest ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
+Shorthand: `eco:package[:versions[:transitive]][:dependency]`, split at the first two `:` (for
+maven, whose package names contain one `:`, at the first three); `versions` defaults to `*`.
+A rest ending with `:dependency` is a dependency grant (that suffix is removed first). When the
+rest then ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
 defaults to `true`. Examples: `composer:acme/*:*`,
 `npm:@acme/sdk:^2.0:false`, `cargo:acme-core:>=1.4, <2`, `generic:acme/*:^1.0`,
 `nuget:Acme.*:[1.0,2.0)`, `maven:com.acme:sdk:[1.0,2.0)`.
@@ -1226,7 +1235,10 @@ package and sorted by name (`[]` when the grant has `transitive: false` or opens
 package that is also granted explicitly still appears in another entry's `dependencies` when
 that entry opens it. With `include_public` (2.4) the public grants count as explicit grants of the
 credential, so public packages are top-level entries and a public grant with
-`transitive: true` carries `dependencies`. For `admin`, everything is listed and there is no
+`transitive: true` carries `dependencies`. A package that only dependency grants (5.1) cover is
+still a top-level entry, with `"dependency": true`, and every `read` entry's `dependencies` also
+lists the packages its visible versions depend on, directly or not, in the versions the
+credential's dependency grants open. For `admin`, everything is listed and there is no
 `dependencies` field.
 Yanked versions are included and marked. Ecosystems disabled in `ECOSYSTEMS` are omitted.
 

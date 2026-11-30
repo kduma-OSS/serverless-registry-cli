@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Grants carry the registry's `dependency` flag (a package granted as a dependency of other
+  packages): the API models keep it, and the grant shorthand takes a final `:dependency`
+  (`npm:@acme/core:*:dependency`, also `npm:@acme/core:dependency`).
 - `sreg generic get` without a token reads the registry's public feed (`/public/generic/…`)
   without an `Authorization` header and says so on stderr ("no token: reading the public
   feed"), so public packages can be downloaded without credentials. Before, a missing token
