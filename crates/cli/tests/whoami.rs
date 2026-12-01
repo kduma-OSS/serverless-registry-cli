@@ -161,6 +161,38 @@ async fn whoami_lists_the_grants_of_each_role_of_a_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoami_lists_the_channels_of_read_grants() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/whoami"))
+        .respond_with(json(
+            200,
+            json!({
+                "project": "shop",
+                "kind": "read",
+                "roles": ["read"],
+                "grants": [],
+                "access": {
+                    "read": [
+                        { "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": true },
+                        { "eco": "npm", "package": "@acme/ui", "versions": "*", "transitive": true,
+                          "channels": ["stable", "beta"] }
+                    ]
+                }
+            }),
+        ))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["whoami"])
+        .await
+        .success()
+        .stdout(predicate::str::contains("CHANNELS"))
+        .stdout(predicate::str::is_match(r"@acme/sdk\s+\*\s+yes\s+stable\n").unwrap())
+        .stdout(predicate::str::contains("stable,beta"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whoami_shows_a_token_that_may_only_publish() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

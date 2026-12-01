@@ -76,9 +76,13 @@ pub async fn publish(
         ..PackageOptions::default()
     })?;
 
+    if let Some(channel) = &args.channel {
+        sreg_core::publish::validate_channel(channel)?;
+    }
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag: None,
+        channel: args.channel.clone(),
         append: Some(!args.no_append),
     };
     publish_package(

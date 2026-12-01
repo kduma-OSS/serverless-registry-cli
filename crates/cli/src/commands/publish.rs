@@ -5,6 +5,22 @@ use sreg_core::login::{LoginPurpose, PublishScope};
 use sreg_core::models::PublishCommitResponse;
 use sreg_core::publish::{publish, PublishOptions, PublishOutcome};
 use sreg_core::{Ecosystem, Error, Package};
+/// The `--channel` of a publish, checked before anything is packaged or uploaded.
+#[cfg(any(
+    feature = "composer",
+    feature = "npm",
+    feature = "cargo",
+    feature = "nuget",
+    feature = "swift",
+    feature = "maven"
+))]
+fn channel_of(args: &PublishArgs) -> anyhow::Result<Option<String>> {
+    if let Some(channel) = &args.channel {
+        sreg_core::publish::validate_channel(channel)?;
+    }
+    Ok(args.channel.clone())
+}
+
 #[cfg(any(
     feature = "composer",
     feature = "npm",
@@ -75,6 +91,7 @@ pub async fn run_packager(
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag,
+        channel: channel_of(args)?,
         append: None,
     };
     publish_package(
@@ -122,6 +139,7 @@ pub async fn run_archive(
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag,
+        channel: channel_of(args)?,
         append: None,
     };
     publish_package(

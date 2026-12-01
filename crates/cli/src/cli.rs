@@ -219,6 +219,11 @@ pub struct PublishArgs {
     #[arg(long, value_name = "PREFIX", conflicts_with = "package_version")]
     pub tag_prefix: Option<String>,
 
+    /// Release channel of the version, e.g. `beta` or `rc` (default: derived by the registry
+    /// from the prerelease part of the version, `stable` without one)
+    #[arg(long, value_name = "CHANNEL")]
+    pub channel: Option<String>,
+
     /// Stop after the registry has accepted the upload declaration (`init`)
     #[arg(long)]
     pub dry_run: bool,
@@ -479,6 +484,11 @@ pub struct GenericPublishArgs {
     /// [{"path": "...", "labels": {"os": "linux"}}, ...]
     #[arg(long, value_name = "FILE")]
     pub spec: Option<PathBuf>,
+
+    /// Release channel of the version, e.g. `beta` or `rc` (default: derived by the registry
+    /// from the prerelease part of the version, `stable` without one)
+    #[arg(long, value_name = "CHANNEL")]
+    pub channel: Option<String>,
 
     /// Require a new version instead of adding the files to an already published one
     /// (by default files are appended within the registry's append window)
@@ -754,6 +764,12 @@ mod tests {
             assert_eq!(project.is_ok(), eco == "nuget", "{eco}");
         }
         assert!(Cli::try_parse_from(["sreg", "cargo", "publish", "--tag", "next"]).is_err());
+        for eco in ["composer", "npm", "cargo", "nuget"] {
+            assert!(
+                Cli::try_parse_from(["sreg", eco, "publish", "--channel", "beta"]).is_ok(),
+                "{eco}"
+            );
+        }
         // Only composer packs a directory itself; the others work in the current
         // directory and select the package with their own flags.
         assert!(Cli::try_parse_from(["sreg", "composer", "publish", "--path", "pkg"]).is_ok());

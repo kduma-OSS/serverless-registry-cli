@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--channel <name>` on every `publish` command sets the release channel of the version
+  (`channel` of `publish/init`; sent only when given, otherwise the registry derives it from
+  the prerelease part of the version). The name is checked before anything is uploaded.
+- `Grant.channels`: `read` grants carry the release channels they open; `sreg whoami` lists
+  them in a CHANNELS column (`stable` when a grant names none) and the grant shorthand accepts a
+  trailing `:channels=a,b` (docs/api.md 5.1). Requires a registry with release channels.
+
 ## [0.5.0-beta.2] - 2026-11-30
 
 ### Fixed

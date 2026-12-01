@@ -22,6 +22,9 @@ pub struct PublishOptions {
     pub dry_run: bool,
     /// npm dist-tag to point at the version.
     pub tag: Option<String>,
+    /// Release channel of the version (`--channel`); `None` leaves it to the registry, which
+    /// derives it from the version.
+    pub channel: Option<String>,
     /// Generic only: `Some(true)` adds the files to an already published version,
     /// `Some(false)` requires a new version; `None` omits the field.
     pub append: Option<bool>,
@@ -54,7 +57,7 @@ pub async fn publish(
     package: &Package,
     opts: PublishOptions,
 ) -> Result<PublishOutcome> {
-    let request = init_request(package, opts.tag, opts.append)?;
+    let request = init_request(package, opts.tag, opts.channel, opts.append)?;
     let uploader = Uploader::new(client.retry_policy())?;
 
     let mut inits = 0;
@@ -118,9 +121,29 @@ pub async fn publish(
     }
 }
 
+/// Checks a release channel like the registry does: a lower-case slug of at most 32
+/// characters (`[a-z0-9][a-z0-9._-]*`).
+pub fn validate_channel(channel: &str) -> Result<()> {
+    let mut chars = channel.chars();
+    let valid = channel.len() <= 32
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c));
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(format!(
+            "invalid channel `{channel}`: use a lower-case name of up to 32 characters \
+             (a-z, 0-9, `.`, `_`, `-`), e.g. `beta`"
+        )))
+    }
+}
+
 fn init_request(
     package: &Package,
     tag: Option<String>,
+    channel: Option<String>,
     append: Option<bool>,
 ) -> Result<PublishInitRequest> {
     if package.files.is_empty() {
@@ -154,6 +177,7 @@ fn init_request(
             .collect(),
         manifest: package.manifest.clone(),
         tag,
+        channel,
         append,
     })
 }

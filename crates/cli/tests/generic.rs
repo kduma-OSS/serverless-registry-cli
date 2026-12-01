@@ -185,6 +185,59 @@ async fn dry_run_json_lists_files_without_presigned_urls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn channel_is_sent_only_when_given_and_checked_before_contacting_the_registry() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (linux, macos) = files(dir.path());
+    Mock::given(method("POST"))
+        .and(path("/api/v1/publish/init"))
+        .respond_with(init_response(&server))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    for extra in [vec!["--channel", "beta"], vec![]] {
+        let mut args = vec![
+            "generic",
+            "publish",
+            "tools/cli",
+            "1.1.0-beta.2",
+            &linux,
+            &macos,
+            "--dry-run",
+        ];
+        args.extend(extra);
+        sreg(&server, &args).await.success();
+    }
+    let inits: Vec<serde_json::Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(inits[0]["channel"], "beta");
+    assert!(inits[1].get("channel").is_none());
+
+    sreg(
+        &server,
+        &[
+            "generic",
+            "publish",
+            "tools/cli",
+            "1.0.0",
+            &linux,
+            "--channel",
+            "Beta!",
+        ],
+    )
+    .await
+    .code(1)
+    .stderr(predicate::str::contains("invalid channel"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn existing_version_exits_with_two() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();

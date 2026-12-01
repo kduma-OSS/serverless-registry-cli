@@ -118,6 +118,14 @@ the registry find the project from the repository the token was issued to;
 accept `--tag-prefix <p>` instead of `--version`: the version is then taken from the tag
 on `HEAD` that starts with the prefix.
 
+Every publish command (generic included) accepts `--channel <name>`, the version's release
+channel (`beta`, `rc`, `lts`, ...: a lower-case name of up to 32 characters). Without it
+the registry derives the channel from the version: `stable`, or the label of the prerelease
+part (`2.0.0-beta.3` is `beta`). A credential's `read` grants list the channels they open
+(`stable` unless they say otherwise), so a client on `stable` never sees `2.0.0-beta.3`;
+`sreg whoami` shows the channels of every read grant, and the grant shorthand takes a
+`:channels=stable,beta` suffix (docs/api.md 5.1).
+
 ### Packaging: what `sreg` calls
 
 `sreg` never runs the native tools' `publish`; it runs their packing commands, reads the

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use sreg_core::models::format_timestamp;
-use sreg_core::publish::{publish, PublishOptions, PublishOutcome};
+use sreg_core::publish::{publish, validate_channel, PublishOptions, PublishOutcome};
 use sreg_core::retry::RetryPolicy;
 use sreg_core::{Client, Ecosystem, Error, Package, PackageFile};
 use time::OffsetDateTime;
@@ -157,6 +157,51 @@ async fn publishes_through_init_put_and_commit() {
     };
     assert_eq!(response.version, "2.3.1");
     assert!(response.url.ends_with("/sdk-2.3.1.tgz"));
+}
+
+#[tokio::test]
+async fn sends_the_channel_only_when_given() {
+    let f = fixture().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/publish/init"))
+        .respond_with(init_response(&f.server, "upload-1-abcdefghij", TEN_MINUTES))
+        .expect(2)
+        .mount(&f.server)
+        .await;
+    for channel in [Some("beta".to_owned()), None] {
+        publish(
+            &f.client,
+            &f.package,
+            PublishOptions {
+                dry_run: true,
+                channel,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let bodies: Vec<serde_json::Value> = f
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/api/v1/publish/init")
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(bodies[0]["channel"], "beta");
+    assert!(bodies[1].get("channel").is_none());
+}
+
+#[test]
+fn validates_channel_names_like_the_registry() {
+    for ok in ["beta", "rc", "nightly-2", "v1.x", "a_b", "0day"] {
+        assert!(validate_channel(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", "Beta", "-x", "a b", "a/b", "*", &"x".repeat(33)] {
+        assert!(validate_channel(bad).is_err(), "{bad}");
+    }
 }
 
 #[tokio::test]

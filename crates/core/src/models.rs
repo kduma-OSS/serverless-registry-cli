@@ -70,22 +70,28 @@ pub struct Grant {
     /// only when `true`; `None` and `Some(false)` mean the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<bool>,
+    /// The release channels a `read` grant opens (`*` opens every channel). `None` omits the
+    /// field, which the registry reads as `["stable"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
 }
 
 impl Grant {
-    /// Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`.
+    /// Parses the CLI shorthand
+    /// `eco:package[:versions[:transitive]][:dependency][:channels=a,b]`.
     ///
     /// The value is split at the first two `:` (for maven, whose package names contain one
     /// `:`, at the first three), so the version constraint may itself contain colons or
     /// commas (`cargo:acme-core:>=1.4, <2`). `versions` defaults to `*`. A rest ending in
     /// `:true` or `:false` sets `transitive`, which is otherwise left to the registry's
     /// default (`true`); a final `:dependency` (also right after the package) marks a
-    /// dependency grant.
+    /// dependency grant; a last `:channels=<a,b>` (also right after the package) lists the
+    /// release channels the grant opens.
     pub fn parse_shorthand(value: &str) -> Result<Self> {
         let invalid = |reason: &str| {
             Error::InvalidInput(format!(
                 "invalid grant `{value}`: {reason}; expected \
-                 <eco>:<package>[:<versions>[:<transitive>]][:dependency]"
+                 <eco>:<package>[:<versions>[:<transitive>]][:dependency][:channels=<list>]"
             ))
         };
 
@@ -102,6 +108,29 @@ impl Grant {
         }
         let package = package_parts.join(":");
         let rest = parts.next().unwrap_or("*");
+        let (rest, channels) = if let Some(list) = rest.strip_prefix("channels=") {
+            ("*", Some(list))
+        } else {
+            match rest.rsplit_once(":channels=") {
+                Some((rest, list)) => (rest, Some(list)),
+                None => (rest, None),
+            }
+        };
+        let channels = channels
+            .map(|list| {
+                let channels: Vec<String> = list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if channels.is_empty() {
+                    Err(invalid("`channels=` needs at least one channel"))
+                } else {
+                    Ok(channels)
+                }
+            })
+            .transpose()?;
         let (rest, dependency) = if rest == "dependency" {
             ("*", Some(true))
         } else {
@@ -135,6 +164,7 @@ impl Grant {
             versions: versions.to_owned(),
             transitive,
             dependency,
+            channels,
         })
     }
 }
@@ -147,6 +177,9 @@ impl fmt::Display for Grant {
         }
         if self.dependency == Some(true) {
             f.write_str(":dependency")?;
+        }
+        if let Some(channels) = &self.channels {
+            write!(f, ":channels={}", channels.join(","))?;
         }
         Ok(())
     }
@@ -311,6 +344,10 @@ pub struct PublishInitRequest {
     /// npm dist-tag (npm only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Release channel (`beta`, `rc`, ...). Omitted unless given: the registry derives it
+    /// from the version's prerelease part (`stable` without one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// Generic only: `true` adds the files to an already published version, `false`
     /// requires a new version. Omitted for the other ecosystems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1086,6 +1123,37 @@ mod tests {
     }
 
     #[test]
+    fn grant_shorthand_lists_channels_last() {
+        let grant =
+            Grant::parse_shorthand("npm:@acme/sdk:^2.0:false:dependency:channels=stable, beta")
+                .unwrap();
+        assert_eq!(grant.versions, "^2.0");
+        assert_eq!(grant.transitive, Some(false));
+        assert_eq!(grant.dependency, Some(true));
+        assert_eq!(
+            grant.channels,
+            Some(vec!["stable".to_owned(), "beta".to_owned()])
+        );
+        assert_eq!(
+            grant.to_string(),
+            "npm:@acme/sdk:^2.0:false:dependency:channels=stable,beta"
+        );
+        let bare = Grant::parse_shorthand("maven:com.acme:sdk:channels=*").unwrap();
+        assert_eq!(bare.package, "com.acme:sdk");
+        assert_eq!(bare.versions, "*");
+        assert_eq!(bare.channels, Some(vec!["*".to_owned()]));
+        assert!(Grant::parse_shorthand("npm:@acme/sdk:*:channels=").is_err());
+        let json = serde_json::to_value(&bare).unwrap();
+        assert_eq!(json["channels"], serde_json::json!(["*"]));
+        let plain = Grant::parse_shorthand("npm:@acme/sdk").unwrap();
+        assert_eq!(plain.channels, None);
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("channels")
+            .is_none());
+    }
+
+    #[test]
     fn grant_shorthand_marks_dependency_grants() {
         let grant = Grant::parse_shorthand("npm:@acme/sdk:^2.0:false:dependency").unwrap();
         assert_eq!(grant.versions, "^2.0");
@@ -1197,6 +1265,7 @@ mod tests {
             }],
             manifest: json!({ "name": "@acme/sdk", "version": "2.3.1" }),
             tag: None,
+            channel: None,
             append: None,
         };
         let value = serde_json::to_value(&request).unwrap();
@@ -1224,6 +1293,7 @@ mod tests {
             }],
             manifest: json!({}),
             tag: None,
+            channel: None,
             append: Some(true),
         };
         let value = serde_json::to_value(&request).unwrap();

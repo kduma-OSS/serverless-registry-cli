@@ -96,12 +96,21 @@ pub fn grants_table(grants: &[Grant], transitive: bool) -> String {
             if transitive {
                 let opens = grant.transitive.unwrap_or(true);
                 row.push(if opens { "yes" } else { "no" }.to_owned());
+                row.push(
+                    grant
+                        .channels
+                        .as_ref()
+                        .map_or_else(|| "stable".to_owned(), |channels| channels.join(",")),
+                );
             }
             row
         })
         .collect();
     if transitive {
-        table(&["ECO", "PACKAGE", "VERSIONS", "TRANSITIVE"], &rows)
+        table(
+            &["ECO", "PACKAGE", "VERSIONS", "TRANSITIVE", "CHANNELS"],
+            &rows,
+        )
     } else {
         table(&["ECO", "PACKAGE", "VERSIONS"], &rows)
     }
