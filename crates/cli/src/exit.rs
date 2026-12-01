@@ -50,6 +50,34 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
     }
 }
 
+/// An extra line for a failed unyank, which an older registry does not know: it answers the
+/// route with its generic `404 Not found.` (a missing version says so by name) and the
+/// `unyank` login purpose with a `400` about the purpose. `main` only asks for it when the
+/// command is `unyank` or `login --unyank`, because the same answers mean other things elsewhere.
+pub fn unyank_hint(err: &anyhow::Error) -> Option<String> {
+    let older = match core_error(err) {
+        Some(Error::Api {
+            status: 404,
+            message,
+            ..
+        }) => message
+            .trim()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("not found"),
+        Some(Error::Api {
+            status: 400,
+            message,
+            ..
+        }) => message.contains("purpose"),
+        _ => false,
+    };
+    older.then(|| {
+        "the registry may be older than the unyank support; check its version with \
+         `sreg version --registry <url>`"
+            .into()
+    })
+}
+
 /// Lists the files a `--sole` label filter selects, so that the user can narrow it.
 fn ambiguous_hint(version: Option<&str>, files: &[GenericCandidate]) -> String {
     let mut hint = match version {
@@ -164,6 +192,29 @@ mod tests {
             message: "no".into(),
         });
         assert_eq!(hint_for(&other), None);
+    }
+
+    #[test]
+    fn unyank_hint_recognises_an_older_registry() {
+        let api = |status, message: &str| {
+            anyhow::Error::new(Error::Api {
+                status,
+                code: "x".into(),
+                message: message.into(),
+            })
+        };
+        assert!(unyank_hint(&api(404, "Not found."))
+            .unwrap()
+            .contains("older"));
+        assert!(unyank_hint(&api(
+            400,
+            "`purpose` must be `pull`, `publish`, `yank` or `delete`."
+        ))
+        .is_some());
+        assert_eq!(unyank_hint(&api(404, "Version not found.")), None);
+        assert_eq!(unyank_hint(&api(404, "Package not found.")), None);
+        assert_eq!(unyank_hint(&api(403, "no")), None);
+        assert_eq!(unyank_hint(&anyhow::anyhow!("boom")), None);
     }
 
     #[test]

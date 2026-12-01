@@ -1,4 +1,4 @@
-//! `sreg yank` and `sreg delete` (admin).
+//! `sreg yank`, `sreg unyank` and `sreg delete` (admin).
 
 use anyhow::bail;
 use sreg_core::login::{LoginPurpose, PackageScope};
@@ -24,6 +24,26 @@ pub async fn yank(global: &GlobalArgs, out: &Output, args: &VersionArgs) -> anyh
     out.emit(&response, || {
         println!(
             "Yanked {} {} {}; it is no longer offered for new installs.",
+            response.eco, response.name, response.version.version
+        );
+    })
+}
+
+pub async fn unyank(global: &GlobalArgs, out: &Output, args: &VersionArgs) -> anyhow::Result<()> {
+    let eco = Ecosystem::from(args.eco);
+    let purpose = LoginPurpose::Unyank {
+        scopes: vec![PackageScope {
+            eco,
+            package: args.name.clone(),
+            version: Some(args.version.clone()),
+        }],
+    };
+    let client = client(global, &args.oidc, purpose).await?;
+    let response = client.unyank(eco, &args.name, &args.version).await?;
+
+    out.emit(&response, || {
+        println!(
+            "Unyanked {} {} {}; it is offered for new installs again.",
             response.eco, response.name, response.version.version
         );
     })

@@ -403,6 +403,52 @@ async fn login_asks_for_a_yank_of_the_listed_versions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn login_asks_for_an_unyank_of_the_listed_versions() {
+    let server = login_server("admin").await;
+
+    sreg(
+        &server,
+        &["login", "--no-browser", "--unyank", "npm:@acme/sdk@2.3.1"],
+    )
+    .await
+    .success()
+    .stdout(predicate::eq(format!("export REGISTRY_TOKEN='{ISSUED}'\n")))
+    .stderr(predicate::str::contains("admin token to UNYANK"))
+    .stderr(predicate::str::contains("npm @acme/sdk 2.3.1"));
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({
+            "purpose": "unyank",
+            "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+        })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn login_unyank_on_an_older_registry_points_to_its_version() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/sessions"))
+        .respond_with(error(
+            400,
+            "validation",
+            "`purpose` must be `pull`, `publish`, `yank` or `delete`.",
+        ))
+        .mount(&server)
+        .await;
+
+    sreg(
+        &server,
+        &["login", "--no-browser", "--unyank", "npm:@acme/sdk@2.3.1"],
+    )
+    .await
+    .code(1)
+    .stderr(predicate::str::contains("older than the unyank support"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn login_asks_for_a_delete_of_versions_and_whole_packages() {
     let server = login_server("admin").await;
 
@@ -440,6 +486,21 @@ fn login_purposes_exclude_each_other() {
     for args in [
         ["login", "--yank", "npm:a@1.0.0", "--delete", "npm:a@1.0.0"],
         ["login", "--yank", "npm:a@1.0.0", "--publish", "npm:a@1.0.0"],
+        ["login", "--unyank", "npm:a@1.0.0", "--yank", "npm:a@1.0.0"],
+        [
+            "login",
+            "--unyank",
+            "npm:a@1.0.0",
+            "--delete",
+            "npm:a@1.0.0",
+        ],
+        [
+            "login",
+            "--unyank",
+            "npm:a@1.0.0",
+            "--publish",
+            "npm:a@1.0.0",
+        ],
         [
             "login",
             "--delete-package",
@@ -496,6 +557,83 @@ async fn yank_with_login_uses_the_approved_admin_token() {
             "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
         })]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_with_login_uses_the_approved_admin_token() {
+    let server = login_server("admin").await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/unyank"))
+        .and(header("authorization", format!("Bearer {ISSUED}").as_str()))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+                "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+            }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    sreg(
+        &server,
+        &[
+            "unyank",
+            "npm",
+            "@acme/sdk",
+            "2.3.1",
+            "--login",
+            "--no-browser",
+        ],
+    )
+    .await
+    .success()
+    .stdout(predicate::str::contains("Unyanked npm @acme/sdk 2.3.1"));
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({
+            "purpose": "unyank",
+            "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+        })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_unyank_login_stops_before_any_unyank() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/sessions"))
+        .respond_with(session_response(&server))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/sessions/poll"))
+        .respond_with(error(403, "forbidden", "The login was refused."))
+        .mount(&server)
+        .await;
+
+    sreg(
+        &server,
+        &[
+            "unyank",
+            "npm",
+            "@acme/sdk",
+            "2.3.1",
+            "--login",
+            "--no-browser",
+        ],
+    )
+    .await
+    .code(1)
+    .stderr(predicate::str::contains("refused"));
+
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests
+        .iter()
+        .all(|request| !request.url.path().contains("/packages/")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

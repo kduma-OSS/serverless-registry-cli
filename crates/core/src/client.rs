@@ -340,6 +340,12 @@ impl Client {
             .await
     }
 
+    /// `POST /api/v1/packages/<eco>/<name>/<version>/unyank`.
+    pub async fn unyank(&self, eco: Ecosystem, name: &str, version: &str) -> Result<YankResponse> {
+        self.post::<_, ()>(&["packages", eco.as_str(), name, version, "unyank"], None)
+            .await
+    }
+
     /// `DELETE /api/v1/packages/<eco>/<name>/<version>`.
     pub async fn delete_version(
         &self,

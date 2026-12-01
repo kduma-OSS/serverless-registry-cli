@@ -119,6 +119,9 @@ pub enum Command {
     /// Yank a version so it is no longer offered for new installs (admin or yank role)
     Yank(VersionArgs),
 
+    /// Undo a yank so the version is offered for new installs again (admin or yank role)
+    Unyank(VersionArgs),
+
     /// Delete a version, or with --all a whole package, from the registry (admin or delete role)
     Delete(DeleteArgs),
 
@@ -170,10 +173,20 @@ impl Command {
             } => "maven publish",
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
+            Command::Unyank(_) => "unyank",
             Command::Delete(_) => "delete",
             Command::Auth(_) => "auth",
             Command::Login(_) => "login",
             Command::Version => "version",
+        }
+    }
+
+    /// Whether the command asks the registry to unyank: `sreg unyank` or `sreg login --unyank`.
+    pub fn uses_unyank(&self) -> bool {
+        match self {
+            Command::Unyank(_) => true,
+            Command::Login(args) => !args.unyank.is_empty(),
+            _ => false,
         }
     }
 }
@@ -625,26 +638,35 @@ pub struct LoginArgs {
     #[arg(
         long = "yank",
         value_name = "ECO:PACKAGE@VERSION",
-        conflicts_with_all = ["publish", "delete", "delete_package"]
+        conflicts_with_all = ["publish", "unyank", "delete", "delete_package"]
     )]
     pub yank: Vec<String>,
 
+    /// Ask for an admin token that may unyank this package version (repeatable), written
+    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank or --delete
+    #[arg(
+        long = "unyank",
+        value_name = "ECO:PACKAGE@VERSION",
+        conflicts_with_all = ["publish", "yank", "delete", "delete_package"]
+    )]
+    pub unyank: Vec<String>,
+
     /// Ask for an admin token that may delete this package version (repeatable), written
-    /// <ecosystem>:<package>@<version>; cannot be combined with --publish or --yank
+    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank or --unyank
     #[arg(
         long = "delete",
         value_name = "ECO:PACKAGE@VERSION",
-        conflicts_with_all = ["publish", "yank"]
+        conflicts_with_all = ["publish", "yank", "unyank"]
     )]
     pub delete: Vec<String>,
 
     /// Ask for an admin token that may delete this whole package with every version
-    /// (repeatable), written <ecosystem>:<package>; cannot be combined with --publish or
-    /// --yank
+    /// (repeatable), written <ecosystem>:<package>; cannot be combined with --publish,
+    /// --yank or --unyank
     #[arg(
         long = "delete-package",
         value_name = "ECO:PACKAGE",
-        conflicts_with_all = ["publish", "yank"]
+        conflicts_with_all = ["publish", "yank", "unyank"]
     )]
     pub delete_package: Vec<String>,
 }
@@ -1073,6 +1095,38 @@ mod tests {
         assert_eq!(Ecosystem::from(args.eco), Ecosystem::Npm);
         assert_eq!(args.name, "@acme/sdk");
         assert_eq!(args.version, "2.3.1");
+    }
+
+    #[test]
+    fn unyank_parses_positional_arguments_and_needs_the_exact_version() {
+        let cli = Cli::try_parse_from(["sreg", "unyank", "npm", "@acme/sdk", "2.3.1"]).unwrap();
+        assert_eq!(cli.command.name(), "unyank");
+        assert!(cli.command.uses_unyank());
+        let Command::Unyank(args) = cli.command else {
+            panic!("expected unyank");
+        };
+        assert_eq!(Ecosystem::from(args.eco), Ecosystem::Npm);
+        assert_eq!(args.name, "@acme/sdk");
+        assert_eq!(args.version, "2.3.1");
+        assert!(Cli::try_parse_from(["sreg", "unyank", "npm", "@acme/sdk"]).is_err());
+    }
+
+    #[test]
+    fn login_unyank_is_exclusive_and_detected() {
+        let cli = Cli::try_parse_from(["sreg", "login", "--unyank", "npm:a@1.0.0"]).unwrap();
+        assert!(cli.command.uses_unyank());
+        let cli = Cli::try_parse_from(["sreg", "login", "--yank", "npm:a@1.0.0"]).unwrap();
+        assert!(!cli.command.uses_unyank());
+        for other in [
+            ["--yank", "npm:a@1.0.0"],
+            ["--publish", "npm:a@1.0.0"],
+            ["--delete", "npm:a@1.0.0"],
+            ["--delete-package", "npm:a"],
+        ] {
+            let mut args = vec!["sreg", "login", "--unyank", "npm:a@1.0.0"];
+            args.extend(other);
+            assert!(Cli::try_parse_from(args).is_err(), "{other:?}");
+        }
     }
 
     #[test]
