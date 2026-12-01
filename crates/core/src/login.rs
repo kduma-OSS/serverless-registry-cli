@@ -68,6 +68,11 @@ pub enum LoginPurpose {
         /// The versions to approve; each needs a `version`.
         scopes: Vec<PackageScope>,
     },
+    /// An admin token that may unyank exactly these versions.
+    Unyank {
+        /// The versions to approve; each needs a `version`.
+        scopes: Vec<PackageScope>,
+    },
     /// An admin token that may delete exactly these versions or whole packages.
     Delete {
         /// The versions, or with no `version` the packages, to approve.
@@ -106,6 +111,11 @@ impl LoginPurpose {
             },
             LoginPurpose::Yank { scopes } => CreateBody {
                 purpose: "yank",
+                eco: None,
+                scopes: Some(ScopesBody::Package(scopes)),
+            },
+            LoginPurpose::Unyank { scopes } => CreateBody {
+                purpose: "unyank",
                 eco: None,
                 scopes: Some(ScopesBody::Package(scopes)),
             },
@@ -275,6 +285,24 @@ mod tests {
         assert_eq!(
             body,
             serde_json::json!({ "purpose": "pull", "eco": "generic" })
+        );
+    }
+
+    #[test]
+    fn unyank_lists_versions() {
+        let unyank = LoginPurpose::Unyank {
+            scopes: vec![PackageScope {
+                eco: Ecosystem::Npm,
+                package: "@acme/sdk".into(),
+                version: Some("2.3.1".into()),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(unyank.body()).unwrap(),
+            serde_json::json!({
+                "purpose": "unyank",
+                "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+            })
         );
     }
 

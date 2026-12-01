@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sreg unyank <eco> <name> <version>` undoes a yank so the version is offered for new installs
+  again (admin or `yank` role; `--oidc` and `--login` work as for `sreg yank`), and
+  `sreg login --unyank <eco>:<package>@<version>` asks for an admin token for exactly those
+  unyanks. Both need a registry that supports unyanking; against an older one `sreg` prints a
+  hint to check its version with `sreg version --registry <url>`.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

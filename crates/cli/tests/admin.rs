@@ -1,4 +1,4 @@
-//! `sreg yank` and `sreg delete` against a mock registry.
+//! `sreg yank`, `sreg unyank` and `sreg delete` against a mock registry.
 
 mod common;
 
@@ -208,6 +208,130 @@ async fn delete_with_oidc_lets_the_registry_resolve_the_project() {
     sreg_with(
         &server,
         &["delete", "cargo", "acme-core", "1.4.2", "--yes", "--oidc"],
+        &[
+            ("ACTIONS_ID_TOKEN_REQUEST_URL", request_url.as_str()),
+            ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token"),
+        ],
+    )
+    .await
+    .success();
+}
+
+fn unyanked(version: &str) -> wiremock::ResponseTemplate {
+    json(
+        200,
+        json!({
+            "eco": "npm", "name": "@acme/sdk", "version": version,
+            "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+        }),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_posts_to_the_encoded_version_path() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/unyank"))
+        .respond_with(unyanked("2.3.1"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1"])
+        .await
+        .success()
+        .stdout(predicate::str::contains(
+            "Unyanked npm @acme/sdk 2.3.1; it is offered for new installs again.",
+        ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_json_prints_the_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/unyank"))
+        .respond_with(unyanked("2.3.1"))
+        .mount(&server)
+        .await;
+
+    let assert = sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1", "--json"])
+        .await
+        .success();
+
+    let body = stdout_json(&assert);
+    assert_eq!(body["yanked"], false);
+    assert_eq!(body["version"], "2.3.1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_of_unknown_version_fails_without_a_hint() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(404, "not_found", "Version not found."))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["unyank", "cargo", "acme-core", "9.9.9"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("Version not found."))
+        .stderr(predicate::str::contains("older").not());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_on_an_older_registry_points_to_its_version() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(404, "not_found", "Not found."))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["unyank", "cargo", "acme-core", "1.0.0"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains(
+            "hint: the registry may be older than the unyank support; check its version with \
+             `sreg version --registry <url>`",
+        ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn yank_on_a_registry_answering_not_found_has_no_unyank_hint() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(404, "not_found", "Not found."))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["yank", "cargo", "acme-core", "1.0.0"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("older than the unyank").not());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_authenticates_with_a_github_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/oidc"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({ "value": "eyJ.oidc.sig" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/unyank"))
+        .and(header("authorization", "Bearer _:gh.eyJ.oidc.sig"))
+        .respond_with(unyanked("2.3.1"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let request_url = format!("{}/oidc?api-version=2.0", server.uri());
+
+    sreg_with(
+        &server,
+        &["unyank", "npm", "@acme/sdk", "2.3.1", "--oidc"],
         &[
             ("ACTIONS_ID_TOKEN_REQUEST_URL", request_url.as_str()),
             ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token"),

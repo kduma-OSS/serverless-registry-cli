@@ -47,7 +47,13 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::from(exit::SUCCESS),
         Err(err) => {
             eprintln!("error: {err:#}");
-            if let Some(hint) = exit::hint_for(&err) {
+            let hint = exit::hint_for(&err).or_else(|| {
+                cli.command
+                    .uses_unyank()
+                    .then(|| exit::unyank_hint(&err))
+                    .flatten()
+            });
+            if let Some(hint) = hint {
                 eprintln!("hint: {hint}");
             }
             ExitCode::from(exit::code_for(&err))
