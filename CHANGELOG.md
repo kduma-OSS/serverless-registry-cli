@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grant versions are the shared grant syntax of Worker 0.6.0 (`docs/api.md` 5.1), passed
   through verbatim, e.g. `npm:@acme/sdk:1.* || 2.0.0-beta.*:false` and
   `maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0`.
+- `sreg unyank <eco> <name> <version>` undoes a yank so the version is offered for new installs
+  again (admin or `yank` role; `--oidc` and `--login` work as for `sreg yank`), and
+  `sreg login --unyank <eco>:<package>@<version>` asks for an admin token for exactly those
+  unyanks. Both need a registry that supports unyanking; against an older one `sreg` prints a
+  hint to check its version with `sreg version --registry <url>`.
 
 ### Changed
 

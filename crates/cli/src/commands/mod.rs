@@ -48,6 +48,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Version => version::run(global, &out).await,
         Command::Auth(args) => auth::run(global, &out, args).await,
         Command::Yank(args) => admin::yank(global, &out, args).await,
+        Command::Unyank(args) => admin::unyank(global, &out, args).await,
         Command::Delete(args) => admin::delete(global, &out, args).await,
         Command::Login(args) => login::run(global, &out, args).await,
         #[cfg(feature = "composer")]

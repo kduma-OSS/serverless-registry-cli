@@ -24,11 +24,11 @@ pub enum Kind {
     Read,
     /// May publish packages covered by its grants.
     Publish,
-    /// May yank the versions covered by its grants.
+    /// May yank and unyank the versions covered by its grants.
     Yank,
     /// May delete the versions covered by its grants.
     Delete,
-    /// May administer the registry (and yank and delete anywhere).
+    /// May administer the registry (and yank, unyank and delete anywhere).
     Admin,
 }
 
