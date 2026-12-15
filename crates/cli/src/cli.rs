@@ -634,7 +634,8 @@ pub struct LoginArgs {
     pub publish: Vec<String>,
 
     /// Ask for an admin token that may yank this package version (repeatable), written
-    /// <ecosystem>:<package>@<version>; cannot be combined with --publish or --delete
+    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --unyank,
+    /// --delete or --delete-package
     #[arg(
         long = "yank",
         value_name = "ECO:PACKAGE@VERSION",
@@ -643,7 +644,8 @@ pub struct LoginArgs {
     pub yank: Vec<String>,
 
     /// Ask for an admin token that may unyank this package version (repeatable), written
-    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank or --delete
+    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank, --delete
+    /// or --delete-package
     #[arg(
         long = "unyank",
         value_name = "ECO:PACKAGE@VERSION",
