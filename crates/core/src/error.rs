@@ -102,4 +102,23 @@ pub enum Error {
         /// Human-readable message from the registry.
         message: String,
     },
+
+    /// The Worker does not serve `/api/v2`, which the command needs (grant management).
+    #[error(
+        "the registry Worker {version} is too old for this command: grant management needs \
+         Worker 0.6.0 or newer (/api/v2); update the Worker"
+    )]
+    WorkerTooOld {
+        /// Version the Worker reported in `GET /api/v1/version`.
+        version: String,
+    },
+
+    /// The endpoint moved (`410 gone`), e.g. a credential path under `/api/v1`.
+    #[error("the endpoint moved (410 gone): {message}")]
+    Gone {
+        /// Human-readable message from the registry.
+        message: String,
+        /// The path that replaces the endpoint (`details.replacement`), if the registry said.
+        replacement: Option<String>,
+    },
 }

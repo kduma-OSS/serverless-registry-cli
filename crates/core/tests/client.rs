@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use serde_json::json;
 use sreg_core::models::{
-    AddSecretRequest, CreateCredentialRequest, Grant, Kind, UpdateSecretRequest,
+    AddSecretRequest, CreateCredentialRequest, Grant, Kind, UpdateCredentialRequest,
+    UpdateSecretRequest,
 };
 use sreg_core::retry::RetryPolicy;
 use sreg_core::{Client, Ecosystem, Error};
 use url::Url;
-use wiremock::matchers::{body_json, header, method, path};
+use wiremock::matchers::{body_json, header, method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "shop-frontend:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e";
@@ -130,7 +131,7 @@ async fn package_names_are_encoded_as_one_segment() {
 async fn error_envelope_maps_to_api_error() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/api/v1/credentials"))
+        .and(path("/api/v2/credentials"))
         .respond_with(error(403, "forbidden", "admin credential required"))
         .mount(&server)
         .await;
@@ -299,7 +300,7 @@ async fn get_requests_honour_retry_after_on_rate_limit() {
 async fn non_idempotent_requests_are_not_retried() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/api/v1/credentials"))
+        .and(path("/api/v2/credentials"))
         .respond_with(error(500, "internal_error", "boom"))
         .expect(1)
         .mount(&server)
@@ -328,13 +329,13 @@ async fn credential_endpoints_use_documented_paths_and_bodies() {
         "grants": []
     });
     Mock::given(method("GET"))
-        .and(path("/api/v1/credentials/shop-frontend"))
+        .and(path("/api/v2/credentials/shop-frontend"))
         .respond_with(ok(credential.clone()))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
-        .and(path("/api/v1/credentials/shop-frontend"))
+        .and(path("/api/v2/credentials/shop-frontend"))
         .and(body_json(json!({ "grants": [] })))
         .respond_with(ok(credential))
         .expect(1)
@@ -389,7 +390,7 @@ async fn credential_endpoints_use_documented_paths_and_bodies() {
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path("/api/v1/credentials/shop-frontend"))
+        .and(path("/api/v2/credentials/shop-frontend"))
         .respond_with(ok(json!({ "project": "shop-frontend", "deleted": true })))
         .expect(1)
         .mount(&server)
@@ -543,4 +544,473 @@ fn debug_output_hides_the_token() {
     )
     .unwrap();
     assert!(!format!("{client:?}").contains("k7Qx2mN9"));
+}
+
+fn credential_json(extra: serde_json::Value) -> serde_json::Value {
+    let mut value = json!({
+        "project": "shop-frontend",
+        "kind": "read",
+        "roles": ["read"],
+        "auth": [],
+        "grants": [],
+        "read_grants": []
+    });
+    if let (Some(base), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+        base.extend(extra.clone());
+    }
+    value
+}
+
+#[tokio::test]
+async fn every_switched_method_uses_api_v2() {
+    let server = MockServer::start().await;
+    let credential = credential_json(json!({}));
+    for (verb, p, body) in [
+        (
+            "GET",
+            "/api/v2/credentials",
+            json!({ "credentials": [credential.clone()] }),
+        ),
+        (
+            "GET",
+            "/api/v2/credentials/shop-frontend",
+            credential.clone(),
+        ),
+        (
+            "PATCH",
+            "/api/v2/credentials/shop-frontend",
+            credential.clone(),
+        ),
+        (
+            "DELETE",
+            "/api/v2/credentials/shop-frontend",
+            json!({ "project": "shop-frontend", "deleted": true }),
+        ),
+    ] {
+        Mock::given(method(verb))
+            .and(path(p))
+            .respond_with(ok(body))
+            .expect(if verb == "PATCH" { 2 } else { 1 })
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v2/credentials"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "credential": credential,
+            "token": "shop-frontend:Q2w9Er7Ty5Ui3Op1As8Df6Gh4Jk2Lz0X"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Nothing of the moved operations may be requested under v1.
+    Mock::given(path("/api/v1/credentials"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v1/credentials/shop-frontend"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+    client.credentials().await.unwrap();
+    client.credential("shop-frontend").await.unwrap();
+    client.update_grants("shop-frontend", &[]).await.unwrap();
+    client
+        .update_credential("shop-frontend", &UpdateCredentialRequest::default())
+        .await
+        .unwrap();
+    client.delete_credential("shop-frontend").await.unwrap();
+    client
+        .create_credential(&CreateCredentialRequest::single(
+            "shop-frontend",
+            Kind::Read,
+            vec![],
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn secrets_whoami_and_version_stay_on_v1() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/whoami"))
+        .respond_with(ok(json!({ "project": "p", "kind": "read", "grants": [] })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(ok(json!({
+            "version": "0.6.0", "minClientVersion": "0.1.0", "schemaVersion": 5,
+            "apiVersions": ["v1", "v2"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/credentials/p/secrets"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "secret": { "id": "7c21de4490ab", "type": "key", "created": "2026-10-28T09:10:00Z", "expires": null },
+            "token": "p:Q2w9Er7Ty5Ui3Op1As8Df6Gh4Jk2Lz0X"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path_regex("^/api/v2/"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+    client.whoami().await.unwrap();
+    let info = client.version().await.unwrap();
+    assert_eq!(
+        info.api_versions.as_deref(),
+        Some(&["v1".to_owned(), "v2".to_owned()][..])
+    );
+    client
+        .add_secret("p", &AddSecretRequest::key(None))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn old_worker_is_detected_after_a_v2_404_without_touching_v1_credentials() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/credentials/shop-frontend"))
+        .respond_with(error(404, "not_found", "no such route"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(ok(
+            json!({ "version": "0.5.2", "minClientVersion": "0.1.0", "schemaVersion": 4 }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path_regex("^/api/v1/credentials"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .credential("shop-frontend")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(&err, Error::WorkerTooOld { version } if version == "0.5.2"));
+    let text = err.to_string();
+    assert!(text.contains("Worker 0.5.2 is too old"), "{text}");
+    assert!(text.contains("Worker 0.6.0 or newer (/api/v2)"), "{text}");
+}
+
+#[tokio::test]
+async fn version_without_v2_in_api_versions_also_means_old_worker() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v2/credentials/x"))
+        .respond_with(error(404, "not_found", "no such route"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(ok(json!({
+            "version": "0.5.9", "minClientVersion": "0.1.0", "schemaVersion": 4,
+            "apiVersions": ["v1"]
+        })))
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .delete_credential("x")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::WorkerTooOld { .. }));
+}
+
+#[tokio::test]
+async fn plain_html_404_on_v2_path_of_an_old_worker_means_old_worker() {
+    let server = MockServer::start().await;
+    Mock::given(path_regex("^/api/v2/credentials"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("<html>not found</html>"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(ok(
+            json!({ "version": "0.5.2", "minClientVersion": "0.1.0", "schemaVersion": 4 }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .credential("x")
+        .await
+        .unwrap_err();
+    assert!(matches!(&err, Error::WorkerTooOld { version } if version == "0.5.2"));
+}
+
+#[tokio::test]
+async fn genuine_404_on_a_v2_capable_worker_stays_not_found() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/credentials/ghost"))
+        .respond_with(error(404, "not_found", "credential not found"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(ok(json!({
+            "version": "0.6.0", "minClientVersion": "0.1.0", "schemaVersion": 5,
+            "apiVersions": ["v1", "v2"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path_regex("^/api/v1/credentials"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .credential("ghost")
+        .await
+        .unwrap_err();
+    match err {
+        Error::Api {
+            status: 404,
+            code,
+            message,
+        } => {
+            assert_eq!(code, "not_found");
+            assert_eq!(message, "credential not found");
+        }
+        other => panic!("unexpected error {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn other_v2_errors_do_not_probe_the_version() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/credentials"))
+        .respond_with(error(403, "forbidden", "admin credential required"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v1/version"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .credentials()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Api { status: 403, .. }));
+}
+
+#[tokio::test]
+async fn migration_issues_round_trip() {
+    let server = MockServer::start().await;
+    let narrowed_original =
+        json!({ "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true });
+    let narrowed_result = json!({ "eco": "npm", "package": "@acme/sdk", "versions": ">=2.0.0 <3.0.0", "transitive": true });
+    let unsupported_original = json!({ "eco": "composer", "package": "acme/*", "versions": "~2.1 || dev-main", "transitive": true });
+    let body = credential_json(json!({
+        "read_grants": [narrowed_result],
+        "migrationIssues": [
+            {
+                "id": "read-0", "role": "read", "status": "narrowed",
+                "original": narrowed_original, "result": narrowed_result,
+                "reason": "pre-releases are not matched"
+            },
+            {
+                "id": "read-1", "role": "read", "status": "unsupported",
+                "original": unsupported_original, "result": null,
+                "reason": "branch constraints are not supported"
+            }
+        ]
+    }));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/credentials/shop-frontend"))
+        .respond_with(ok(body.clone()))
+        .mount(&server)
+        .await;
+
+    let credential = client(&server, Some(TOKEN))
+        .credential("shop-frontend")
+        .await
+        .unwrap();
+
+    assert_eq!(credential.migration_issues.len(), 2);
+    let narrowed = &credential.migration_issues[0];
+    assert_eq!(narrowed.id, "read-0");
+    assert_eq!(narrowed.role, "read");
+    assert_eq!(narrowed.status, "narrowed");
+    assert_eq!(narrowed.original.versions, "^2.0");
+    assert_eq!(
+        narrowed.result.as_ref().map(|g| g.versions.as_str()),
+        Some(">=2.0.0 <3.0.0")
+    );
+    let unsupported = &credential.migration_issues[1];
+    assert_eq!(unsupported.status, "unsupported");
+    assert!(unsupported.result.is_none());
+    assert_eq!(unsupported.reason, "branch constraints are not supported");
+
+    let again = serde_json::to_value(&credential).unwrap();
+    assert_eq!(again["migrationIssues"], body["migrationIssues"]);
+}
+
+#[tokio::test]
+async fn resolve_migration_issues_is_sent_on_writes_only_when_set() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/v2/credentials/shop-frontend"))
+        .and(body_json(json!({
+            "read_grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "1.* || 2.0.0-beta.*" }],
+            "resolveMigrationIssues": ["read-0", "read-1"]
+        })))
+        .respond_with(ok(credential_json(json!({ "migrationIssues": [] }))))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/v2/credentials/shop-frontend"))
+        .and(body_json(json!({ "roles": ["read"] })))
+        .respond_with(ok(credential_json(json!({}))))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/credentials"))
+        .and(body_json(json!({
+            "project": "shop-frontend",
+            "kind": "read",
+            "grants": [{ "eco": "npm", "package": "*", "versions": "*" }],
+            "resolveMigrationIssues": ["read-2"]
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "credential": credential_json(json!({})),
+            "token": "shop-frontend:Q2w9Er7Ty5Ui3Op1As8Df6Gh4Jk2Lz0X"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+    let mut update = UpdateCredentialRequest {
+        read_grants: Some(vec![Grant::parse_shorthand(
+            "npm:@acme/sdk:1.* || 2.0.0-beta.*",
+        )
+        .unwrap()]),
+        resolve_migration_issues: Some(vec!["read-0".into(), "read-1".into()]),
+        ..Default::default()
+    };
+    client
+        .update_credential("shop-frontend", &update)
+        .await
+        .unwrap();
+    update = UpdateCredentialRequest {
+        roles: Some(vec![Kind::Read]),
+        ..Default::default()
+    };
+    client
+        .update_credential("shop-frontend", &update)
+        .await
+        .unwrap();
+
+    let mut create = CreateCredentialRequest::single(
+        "shop-frontend",
+        Kind::Read,
+        vec![Grant::parse_shorthand("npm:*").unwrap()],
+    );
+    create.resolve_migration_issues = Some(vec!["read-2".into()]);
+    client.create_credential(&create).await.unwrap();
+}
+
+#[tokio::test]
+async fn gone_maps_to_its_own_error_with_the_replacement() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/whoami"))
+        .respond_with(
+            ResponseTemplate::new(410).set_body_json(json!({
+                "error": "gone",
+                "message": "`GET /api/v1/credentials/x` moved to `/api/v2/credentials/x` in Worker 0.6.0.",
+                "details": { "replacement": "/api/v2/credentials/x" }
+            })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(
+            ResponseTemplate::new(410)
+                .set_body_json(json!({ "error": "gone", "message": "moved" })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+    match client.whoami().await.unwrap_err() {
+        Error::Gone {
+            message,
+            replacement,
+        } => {
+            assert!(message.contains("moved to"));
+            assert_eq!(replacement.as_deref(), Some("/api/v2/credentials/x"));
+        }
+        other => panic!("unexpected error {other:?}"),
+    }
+    assert!(matches!(
+        client.version().await.unwrap_err(),
+        Error::Gone {
+            replacement: None,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn a_0_5_credential_without_migration_issues_still_parses() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/credentials/shop-frontend"))
+        .respond_with(ok(json!({
+            "project": "shop-frontend", "kind": "read", "auth": [],
+            "grants": [{ "eco": "npm", "package": "*", "versions": "^2.0" }]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/version"))
+        .respond_with(ok(
+            json!({ "version": "0.5.0", "minClientVersion": "0.1.0", "schemaVersion": 4 }),
+        ))
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+    let credential = client.credential("shop-frontend").await.unwrap();
+    assert!(credential.migration_issues.is_empty());
+    assert!(serde_json::to_value(&credential)
+        .unwrap()
+        .get("migrationIssues")
+        .is_none());
+    assert!(client.version().await.unwrap().api_versions.is_none());
 }

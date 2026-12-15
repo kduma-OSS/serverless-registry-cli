@@ -305,3 +305,39 @@ async fn whoami_of_a_publish_login_lists_the_approved_versions() {
     let assert = sreg(&server, &["whoami", "--json"]).await.success();
     assert_eq!(stdout_json(&assert)["scopes"][0]["package"], "acme/sdk");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoami_prints_full_version_expressions() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/whoami"))
+        .respond_with(json(
+            200,
+            json!({
+                "project": "shop-frontend",
+                "kind": "read",
+                "grants": [
+                    { "eco": "npm", "package": "@acme/sdk", "versions": "1.* || 2.0.0-beta.*", "transitive": false },
+                    { "eco": "composer", "package": "acme/sdk", "versions": "1.2.* || 1.5.* @pre", "transitive": true }
+                ]
+            }),
+        ))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["whoami"])
+        .await
+        .success()
+        .stdout(predicate::str::contains(
+            "npm       @acme/sdk  1.* || 2.0.0-beta.*  no",
+        ))
+        .stdout(predicate::str::contains(
+            "composer  acme/sdk   1.2.* || 1.5.* @pre  yes",
+        ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoami_response_of_a_0_5_worker_without_new_fields_parses() {
+    let server = whoami_server().await;
+    sreg(&server, &["whoami", "--json"]).await.success();
+}

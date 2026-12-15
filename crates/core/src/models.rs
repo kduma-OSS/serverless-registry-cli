@@ -58,7 +58,11 @@ pub struct Grant {
     pub eco: Ecosystem,
     /// Exact package name or a pattern with a trailing `*`.
     pub package: String,
-    /// Version constraint in the ecosystem's syntax; `*` means all versions.
+    /// Version expression in the grant syntax shared by all ecosystems (clauses joined by
+    /// `||`, wildcards such as `1.*` or `2.0.0-beta.*`, `@pre`, ranges such as
+    /// `>=2.0.0-rc.2 <3.0.0`; see `docs/api.md` 5.1). `*` (or an empty value) means all
+    /// versions. The CLI treats it as an opaque string: the registry validates it and
+    /// returns it in canonical form.
     pub versions: String,
     /// Whether a `read` grant also opens the packages its versions depend on. The registry
     /// always returns it; `None` omits it from a request, which the registry stores as
@@ -76,8 +80,9 @@ impl Grant {
     /// Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`.
     ///
     /// The value is split at the first two `:` (for maven, whose package names contain one
-    /// `:`, at the first three), so the version constraint may itself contain colons or
-    /// commas (`cargo:acme-core:>=1.4, <2`). `versions` defaults to `*`. A rest ending in
+    /// `:`, at the first three), so the version expression may contain spaces, `||`, `*` and
+    /// `@pre` (`npm:@acme/sdk:1.* || 2.0.0-beta.*:false`) and is kept verbatim: it is
+    /// validated by the registry only. `versions` defaults to `*`. A rest ending in
     /// `:true` or `:false` sets `transitive`, which is otherwise left to the registry's
     /// default (`true`); a final `:dependency` (also right after the package) marks a
     /// dependency grant.
@@ -159,6 +164,9 @@ pub struct ErrorBody {
     pub error: String,
     /// Human-readable description.
     pub message: String,
+    /// Optional structured details, e.g. `{ "replacement": "/api/v2/..." }` of `410 gone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 /// `GET /api/v1/version`.
@@ -171,6 +179,32 @@ pub struct VersionInfo {
     pub min_client_version: String,
     /// Data schema version used by the Worker.
     pub schema_version: u64,
+    /// API versions the Worker serves (`["v1", "v2"]` since Worker 0.6.0); absent on older
+    /// Workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_versions: Option<Vec<String>>,
+}
+
+/// A grant of a 0.5.0 credential or public container that the translation to the shared
+/// version syntax could not carry over unchanged (`migrationIssues` of the `/api/v2`
+/// views).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationIssue {
+    /// Stable id within its container, `<role>-<index>` (for example `read-3`); pass it in
+    /// `resolveMigrationIssues` to acknowledge or discard the issue.
+    pub id: String,
+    /// The role whose grant list the grant belonged to: `read`, `publish`, `yank` or `delete`.
+    pub role: String,
+    /// `narrowed` (an active, narrower grant replaced it) or `unsupported` (inactive: no
+    /// grant replaced it).
+    pub status: String,
+    /// The 0.5.0 grant exactly as stored (native `versions`).
+    pub original: Grant,
+    /// The active grant that replaced it; `None` when `unsupported`.
+    #[serde(default)]
+    pub result: Option<Grant>,
+    /// Why the translation narrowed or dropped the grant.
+    pub reason: String,
 }
 
 /// The grants of each role a token may use (`access` of `GET /api/v1/whoami`).
@@ -700,6 +734,14 @@ pub struct Credential {
     /// Grants of the `delete` role; empty without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delete_grants: Vec<Grant>,
+    /// Grants that the migration to the shared version syntax narrowed or made inactive
+    /// (`/api/v2` only; empty for a Worker that predates it).
+    #[serde(
+        default,
+        rename = "migrationIssues",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub migration_issues: Vec<MigrationIssue>,
 }
 
 impl Credential {
@@ -859,6 +901,13 @@ pub struct CreateCredentialRequest {
     /// refuses for a credential with both roles (the entry needs a `scope`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<AddSecretRequest>,
+    /// Ids of migration issues to acknowledge or discard (`/api/v2`).
+    #[serde(
+        default,
+        rename = "resolveMigrationIssues",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolve_migration_issues: Option<Vec<String>>,
 }
 
 impl CreateCredentialRequest {
@@ -874,6 +923,7 @@ impl CreateCredentialRequest {
             yank_grants: Vec::new(),
             delete_grants: Vec::new(),
             secret: None,
+            resolve_migration_issues: None,
         }
     }
 
@@ -894,6 +944,7 @@ impl CreateCredentialRequest {
             yank_grants: Vec::new(),
             delete_grants: Vec::new(),
             secret: Some(secret),
+            resolve_migration_issues: None,
         }
     }
 }
@@ -994,6 +1045,14 @@ pub struct UpdateCredentialRequest {
     /// The new, complete list of `delete` grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_grants: Option<Vec<Grant>>,
+    /// Ids of migration issues to acknowledge or discard (`/api/v2`). Fixing an inactive
+    /// grant is sending the corrected grant in its role list together with its id here.
+    #[serde(
+        default,
+        rename = "resolveMigrationIssues",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolve_migration_issues: Option<Vec<String>>,
 }
 
 /// `DELETE /api/v1/credentials/<project>`.
@@ -1083,6 +1142,90 @@ mod tests {
         ] {
             assert_eq!(Grant::parse_shorthand(value).unwrap().to_string(), value);
         }
+    }
+
+    #[test]
+    fn full_version_expressions_survive_parse_display_and_serde() {
+        let cases = [
+            (
+                "npm:@acme/sdk:1.* || 2.0.0-beta.*:false",
+                "1.* || 2.0.0-beta.*",
+                Some(false),
+                None,
+            ),
+            (
+                "composer:acme/sdk:1.2.* || 1.5.* @pre",
+                "1.2.* || 1.5.* @pre",
+                None,
+                None,
+            ),
+            (
+                "maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0",
+                ">=2.0.0-rc.2 <3.0.0",
+                None,
+                None,
+            ),
+            (
+                "nuget:Acme.SDK:1.2.0-* || =1.2.0",
+                "1.2.0-* || =1.2.0",
+                None,
+                None,
+            ),
+            (
+                "cargo:acme-core:1.*:false:dependency",
+                "1.*",
+                Some(false),
+                Some(true),
+            ),
+        ];
+        for (value, versions, transitive, dependency) in cases {
+            let grant = Grant::parse_shorthand(value).unwrap();
+            assert_eq!(grant.versions, versions, "{value}");
+            assert_eq!(grant.transitive, transitive, "{value}");
+            assert_eq!(grant.dependency, dependency, "{value}");
+            assert_eq!(grant.to_string(), value);
+            let json = serde_json::to_value(&grant).unwrap();
+            assert_eq!(json["versions"], versions);
+            let back: Grant = serde_json::from_value(json).unwrap();
+            assert_eq!(back, grant);
+        }
+    }
+
+    #[test]
+    fn migration_issue_and_resolve_ids_use_the_wire_names() {
+        let issue: MigrationIssue = serde_json::from_value(json!({
+            "id": "read-3", "role": "read", "status": "unsupported",
+            "original": { "eco": "npm", "package": "*", "versions": "^1.0" },
+            "result": null, "reason": "no equivalent"
+        }))
+        .unwrap();
+        assert_eq!(issue.id, "read-3");
+        assert!(issue.result.is_none());
+
+        let request = UpdateCredentialRequest {
+            resolve_migration_issues: Some(vec!["read-3".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({ "resolveMigrationIssues": ["read-3"] })
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateCredentialRequest::default()).unwrap(),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn error_body_keeps_optional_details() {
+        let body: ErrorBody = serde_json::from_value(json!({
+            "error": "gone", "message": "moved", "details": { "replacement": "/api/v2/x" }
+        }))
+        .unwrap();
+        assert_eq!(body.details.unwrap()["replacement"], "/api/v2/x");
+        let plain: ErrorBody =
+            serde_json::from_value(json!({ "error": "x", "message": "y" })).unwrap();
+        assert!(plain.details.is_none());
     }
 
     #[test]
