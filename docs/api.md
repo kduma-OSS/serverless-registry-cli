@@ -508,29 +508,29 @@ and `bucket_mismatch` (`reason`) keep them flat, next to `error` and `message`, 
 `gone` and `invalid_request` for an invalid grant nest theirs under one `details` object
 (1.1, and below). Clients ignore fields they do not know.
 
-| Code                    | Status | Meaning                                                                                                                                                                                                                                 |
-| ----------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`       | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                |
-| `upload_incomplete`     | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                                                                                                                            |
-| `unauthorized`          | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                               |
-| `forbidden`             | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                        |
-| `not_found`             | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                            |
-| `version_exists`        | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                         |
-| `version_closed`        | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                        |
-| `file_exists`           | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                           |
-| `upload_mismatch`       | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                  |
-| `artifact_mismatch`     | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                      |
-| `version_changed`       | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                |
-| `credential_exists`     | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                           |
-| `ambiguous`             | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                             |
-| `gone`                  | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10). |
-| `payload_too_large`     | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                    |
-| `client_too_old`        | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`.                                                                                                                                                                                |
-| `rate_limited`          | 429    | Reserved; not emitted in `v1`. If received, wait for `Retry-After` seconds (default 10) and retry.                                                                                                                                      |
-| `internal_error`        | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                       |
-| `provider_unavailable`  | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                     |
-| `bucket_mismatch`       | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                      |
-| `migration_in_progress` | 503    | A data migration is running (schema 5, the first request after the upgrade to 0.6.0). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment."                                  |
+| Code                    | Status | Meaning                                                                                                                                                                                                                                                                       |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`       | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                                                      |
+| `upload_incomplete`     | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                                                                                                                                                                  |
+| `unauthorized`          | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                                                                     |
+| `forbidden`             | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                                                              |
+| `not_found`             | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                                                                  |
+| `version_exists`        | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                                                               |
+| `version_closed`        | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                                                              |
+| `file_exists`           | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                                                                 |
+| `upload_mismatch`       | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                                                        |
+| `artifact_mismatch`     | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                                                            |
+| `version_changed`       | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                                                      |
+| `credential_exists`     | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                                                                 |
+| `ambiguous`             | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                                                                   |
+| `gone`                  | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10).                                       |
+| `payload_too_large`     | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                                                          |
+| `client_too_old`        | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`.                                                                                                                                                                                                                      |
+| `rate_limited`          | 429    | Reserved; not emitted in `v1`. If received, wait for `Retry-After` seconds (default 10) and retry.                                                                                                                                                                            |
+| `internal_error`        | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                                                             |
+| `provider_unavailable`  | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                                                           |
+| `bucket_mismatch`       | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                                                            |
+| `migration_in_progress` | 503    | A data migration is running or another isolate holds the migration lock (since 0.6.0 only migrations 1 to 3 of an installation from before 0.5.0 take time). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment." |
 
 To avoid leaking the existence of packages, a `read` credential asking for a package it has
 no grant for receives `404 not_found`, not `403`.
@@ -560,8 +560,9 @@ always starts with the role in backticks, `` `read` grant 2 (`npm:@acme/sdk`): `
 exception is the flat `grants` list of an admin credential (6.13, 6.15), which has no role: the
 message then starts with ``Grant 2 (`npm:@acme/sdk`): `` and `details` has no `role`.
 
-**Migration gate.** While the data migration of an upgrade is not finished (deployment guide,
-"Upgrading to 0.6.0"), the Worker answers every request with
+**Migration gate.** While the data migrations of an upgrade are not finished, or another isolate
+holds the migration lock (deployment guide, "Updating"; the upgrade to 0.6.0 needs no conversion
+run, see 5.4), the Worker answers every request with
 `503 migration_in_progress` and the header `Retry-After: 5`, the native protocols and the panel
 included (a non-JSON client gets the status); API responses also carry `X-Min-Client-Version`.
 `/api/v2` and the retired `/api/v1` paths are not exempt. The exempt requests are exactly:
@@ -571,8 +572,8 @@ included (a non-JSON client gets the status); API responses also carry `X-Min-Cl
 - `POST /api/v1/bucket/accept` (6.23) and `POST /admin/bucket/accept`, the panel's equivalent;
 - `POST /logout`;
 - `POST /login`, `GET` and `POST /login/code` (the one-time-code step of sign-in), only while
-  a bucket problem exists (no migration runs then; a sign-in can write the credential record
-  that the migration rewrites);
+  a bucket problem exists (no migration runs then; otherwise a sign-in could change
+  credentials while the registry is half-migrated);
 - `GET /` and `GET /admin/packages`, only while a bucket problem exists (they show the bucket
   banner);
 - `GET` and `HEAD` of a single-segment static file (`/app.css`, `/favicon.svg`, …), also on a
@@ -746,7 +747,7 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   stored. An empty or missing `versions` in a request means `*`. An expression that is not
   valid is `400 invalid_request` that names the clause, the reason and an example (5.1.4). The
   native syntaxes of the ecosystems (`^`, `~`, commas, `[1.0,2.0)`, bare versions) are not
-  grant syntax since Worker 0.6.0; grants written in 0.5.0 are converted by data migration 5
+  grant syntax since Worker 0.6.0; grants written in 0.5.0 are converted when they are read
   (spec, "Grant versions"; the outcome is reported as migration issues, 5.4).
 - `transitive` (optional boolean, default `true`, but `false` in the public grants, 6.24): for
   `read`, the grant also opens the package's dependencies in this registry (5.3). It is
@@ -815,8 +816,9 @@ Lexical rules:
   stable version of the ecosystem: three parts for composer, npm, cargo, generic and swift,
   one to four for nuget, any number for maven) and `C` a channel name (`[A-Za-z][0-9A-Za-z-]*`)
   that is a prerelease channel of the ecosystem (5.1.5).
-- An expression is at most 1024 characters and 64 clauses. A single invalid clause makes the
-  whole expression invalid.
+- An expression is at most 1024 characters and 64 clauses, as written and also once written
+  canonically (the canonical text is what is stored, and `||` is written with spaces around it).
+  A single invalid clause makes the whole expression invalid.
 - Everything not listed here is invalid, in particular a bare version (`1.2`, `1.2.3`), the
   `x` aliases, `^`, `~`, `~>`, `!=`, `==`, `<>`, commas, parentheses and brackets, `&&`,
   `@stable`, `@only-pre` and every other `@word`.
@@ -976,35 +978,36 @@ request the message is prefixed with the role and the grant, for example
 `` `read` grant 2 (`npm:@acme/sdk`): Grant `versions` is invalid: clause 1 `^1.2`: … ``, and
 the error body carries `details` (`role`, `grant`, `clause`, `reason`, `example`; section 4).
 
-| Input                                            | Reason                                                        | Example                            |
-| ------------------------------------------------ | ------------------------------------------------------------- | ---------------------------------- |
-| `1.2`                                            | a partial version needs `.*` or an operator                   | `1.2.*`                            |
-| `1.2.3`                                          | an exact version needs `=`                                    | `=1.2.3`                           |
-| `1.x`, `1.2.x`, `x`                              | `x` is not a wildcard; use `*`                                | `1.*`, `1.2.*`, `*`                |
-| `1.2.3.*`                                        | wildcards cover a major or a minor line only                  | `1.2.*`                            |
-| `^1.2`, `~1.2`, `~>1.2`                          | native `^`/`~` ranges are not supported                       | `>=1.2.0 <2.0.0`, `>=1.2.0 <1.3.0` |
-| `>=1.0.0, <2.0.0`                                | separate comparators with a space, not a comma                | `>=1.0.0 <2.0.0`                   |
-| `[1.0,2.0)`                                      | native interval notation is not supported                     | `>=1.0 <2.0`                       |
-| `>=2.0.0 <1.0.0`                                 | the lower bound is above the upper bound                      | `>=1.0.0 <2.0.0`                   |
-| `>=1.0.0 >=2.0.0`                                | more than one lower bound                                     | `>=1.0.0 <2.0.0`                   |
-| `<1 <2`                                          | more than one upper bound                                     | `>=1.0.0 <2.0.0`                   |
-| `1.2.* \|\|`                                     | empty clause                                                  | `1.2.* \|\| 1.5.*`                 |
-| `* \|\| 1.2.*`                                   | `*` must stand alone                                          | `*`                                |
-| `=1.2.0 @pre`                                    | `@pre` cannot follow an exact version                         | `=1.2.0`                           |
-| `1.2.* @pre @pre`                                | `@pre` given twice                                            | `1.2.* @pre`                       |
-| `1.2.0-beta*`                                    | a channel wildcard needs a dot before `*`                     | `1.2.0-beta.*`                     |
-| `1.2.*-beta.*`                                   | wildcards cannot be combined                                  | `1.2.0-beta.*`                     |
-| `1.2.0-* @pre`                                   | `@pre` cannot follow a prerelease pattern                     | `1.2.0-*`                          |
-| `>=1.2.0-beta.1 <2.0.0 @pre`                     | `@pre` cannot be combined with a prerelease bound             | `>=1.2.0-beta.1 <2.0.0`            |
-| `>= 1.2.0`                                       | write the operator next to the version                        | `>=1.2.0`                          |
-| `@pre`, `@pre 1.2.*`                             | `@pre` must follow a wildcard or a range                      | `1.2.* @pre`                       |
-| `@stable`, `@foo`                                | unknown modifier `@stable`                                    | `1.2.* @pre`                       |
-| `!=1.0.0`, `==1.0.0`, `<>1.0.0`                  | unsupported operator                                          | `=1.0.0`                           |
-| `1 \| 2`                                         | use `\|\|` between alternatives                               | `1.* \|\| 2.*`                     |
-| a version that is not valid in the ecosystem     | `<version>` is not a valid `<eco>` version                    | an example for the ecosystem       |
-| a prerelease bound without a recognisable target | the prerelease `<version>` has no recognizable target version | `=<version>`                       |
-| a channel that is not one of the ecosystem       | `<channel>` is not a prerelease channel of `<eco>`            | an example for the ecosystem       |
-| more than 1024 characters or 64 clauses          | expression too long, or too many clauses                      | none                               |
+| Input                                              | Reason                                                                 | Example                            |
+| -------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------- |
+| `1.2`                                              | a partial version needs `.*` or an operator                            | `1.2.*`                            |
+| `1.2.3`                                            | an exact version needs `=`                                             | `=1.2.3`                           |
+| `1.x`, `1.2.x`, `x`                                | `x` is not a wildcard; use `*`                                         | `1.*`, `1.2.*`, `*`                |
+| `1.2.3.*`                                          | wildcards cover a major or a minor line only                           | `1.2.*`                            |
+| `^1.2`, `~1.2`, `~>1.2`                            | native `^`/`~` ranges are not supported                                | `>=1.2.0 <2.0.0`, `>=1.2.0 <1.3.0` |
+| `>=1.0.0, <2.0.0`                                  | separate comparators with a space, not a comma                         | `>=1.0.0 <2.0.0`                   |
+| `[1.0,2.0)`                                        | native interval notation is not supported                              | `>=1.0 <2.0`                       |
+| `>=2.0.0 <1.0.0`                                   | the lower bound is above the upper bound                               | `>=1.0.0 <2.0.0`                   |
+| `>=1.0.0 >=2.0.0`                                  | more than one lower bound                                              | `>=1.0.0 <2.0.0`                   |
+| `<1 <2`                                            | more than one upper bound                                              | `>=1.0.0 <2.0.0`                   |
+| `1.2.* \|\|`                                       | empty clause                                                           | `1.2.* \|\| 1.5.*`                 |
+| `* \|\| 1.2.*`                                     | `*` must stand alone                                                   | `*`                                |
+| `=1.2.0 @pre`                                      | `@pre` cannot follow an exact version                                  | `=1.2.0`                           |
+| `1.2.* @pre @pre`                                  | `@pre` given twice                                                     | `1.2.* @pre`                       |
+| `1.2.0-beta*`                                      | a channel wildcard needs a dot before `*`                              | `1.2.0-beta.*`                     |
+| `1.2.*-beta.*`                                     | wildcards cannot be combined                                           | `1.2.0-beta.*`                     |
+| `1.2.0-* @pre`                                     | `@pre` cannot follow a prerelease pattern                              | `1.2.0-*`                          |
+| `>=1.2.0-beta.1 <2.0.0 @pre`                       | `@pre` cannot be combined with a prerelease bound                      | `>=1.2.0-beta.1 <2.0.0`            |
+| `>= 1.2.0`                                         | write the operator next to the version                                 | `>=1.2.0`                          |
+| `@pre`, `@pre 1.2.*`                               | `@pre` must follow a wildcard or a range                               | `1.2.* @pre`                       |
+| `@stable`, `@foo`                                  | unknown modifier `@stable`                                             | `1.2.* @pre`                       |
+| `!=1.0.0`, `==1.0.0`, `<>1.0.0`                    | unsupported operator                                                   | `=1.0.0`                           |
+| `1 \| 2`                                           | use `\|\|` between alternatives                                        | `1.* \|\| 2.*`                     |
+| a version that is not valid in the ecosystem       | `<version>` is not a valid `<eco>` version                             | an example for the ecosystem       |
+| a prerelease bound without a recognisable target   | the prerelease `<version>` has no recognizable target version          | `=<version>`                       |
+| a channel that is not one of the ecosystem         | `<channel>` is not a prerelease channel of `<eco>`                     | an example for the ecosystem       |
+| more than 1024 characters or 64 clauses            | expression too long, or too many clauses                               | none                               |
+| more than 1024 characters once written canonically | the expression is longer than 1024 characters once written canonically | `1.2.* \|\| 1.5.*`                 |
 
 The reasons are meant for people and may be reworded; the clause number and the `details`
 fields are stable.
@@ -1158,10 +1161,11 @@ packages depend on, as long as they are in this registry:
 
 ### 5.4 Migration issues
 
-Grants stored by Worker 0.5.0 use each ecosystem's native version syntax. Data migration 5
-(spec, "Grant versions") converts them to the shared syntax (5.1.1) and never widens access:
-every version a converted grant allows was allowed before, including versions published
-later. A conversion has one of three outcomes:
+Grants stored by Worker 0.5.0 use each ecosystem's native version syntax. The Worker converts
+them to the shared syntax (5.1.1) **when it reads them** (spec, "Grant versions"); no migration
+rewrites the records, and a record is stored in the new format by its next write. The
+conversion never widens access: every version a converted grant allows was allowed before,
+including versions published later. A conversion has one of three outcomes:
 
 - **equivalent**: the new grant allows exactly what the old one did. Nothing is recorded.
 - **narrowed**: the new grant is **active** but allows less than the old one (for example a
@@ -1180,7 +1184,9 @@ lists in those views hold the active grants only. An issue's `id` is stable with
 container (`<role>-<index>`, the zero-based index of the grant in the stored 0.5.0 list of that
 role, for example `read-3` for the fourth `read` grant; the public grants use the role `read`);
 treat it as opaque. `migrationIssues` is
-not part of `whoami` or of any `/api/v1` response.
+not part of `whoami` or of any `/api/v1` response. The issues are computed on every read, so
+a record that nobody has written since the upgrade shows the same issues as one that has; a
+write stores them with the record until an administrator resolves them.
 
 Administrators resolve issues through the write operations of `/api/v2` (6.13, 6.15, 6.25,
 6.27, 6.29), with the field `resolveMigrationIssues`: an array of issue ids to drop.
@@ -1201,12 +1207,12 @@ Administrators resolve issues through the write operations of `/api/v2` (6.13, 6
   differently are different: for NuGet `>=1.0.0 <2.0.0` and `>=1.0 <2.0` are two grants, and
   an issue whose `result` is the first is dropped when the list holds only the second. This
   applies only to the roles the credential holds after the write. A write that removes a role
-  (`PATCH` of the credential's `roles`) keeps that role's grants stored and its issues, both
-  `narrowed` and `unsupported`, untouched until `resolveMigrationIssues` names them, and
-  they apply again when the role is added back: a view can list an issue for a role the
-  credential no longer holds. The exception is a `PATCH` that makes the credential
-  admin-only (`roles` of exactly `["admin"]`): that clears all its grants, so all its
-  migration issues, `narrowed` and `unsupported`, are dropped with them.
+  (`PATCH` of the credential's `roles`, including one that makes the credential admin-only)
+  clears that role's grants (6.15), and all its migration issues, `narrowed` and
+  `unsupported`, are dropped with them. Adding the role back starts from an empty list and no
+  issues. A view never lists an issue for a role the credential does not hold: a 0.5.0 record
+  that still has a list for such a role (inactive, it grants nothing) is read without
+  translating it, so it yields no issues.
 - A grant list with an invalid grant is rejected as a whole (section 4); nothing is
   stored, and issues are unchanged.
 
@@ -2101,7 +2107,7 @@ Response `200`:
 
 `kind` and `grants` are the legacy view (2.4, section 5): `roles`, `read_grants`,
 `publish_grants`, `yank_grants`, `delete_grants` and each entry's `scope` are authoritative.
-The example credential was converted by migration 5: its NuGet grant was `[1.4,2.0)` and is
+The example credential was converted from 0.5.0: its NuGet grant was `[1.4,2.0)` and is
 now active as `>=1.4 <2.0` with a `narrowed` issue (an inactive grant would appear
 only in `migrationIssues`, with `result: null`).
 
@@ -2226,9 +2232,9 @@ with a corrected grant in the role's list, replaces an inactive grant in one wri
 are ignored, but the field must be an array of strings (`400` otherwise, even when no issue
 exists). Issues the request does not mention stay, and a `narrowed` issue whose `result`
 grant is no longer in its role's active list after the request is dropped automatically (5.4:
-how grants are compared). The automatic drop covers only the roles the credential holds after the
-request: the issues of a role it does not hold stay until `resolveMigrationIssues` names them, so
-a view can list an issue for a role the credential no longer holds. A request that only has `resolveMigrationIssues` is valid.
+how grants are compared). For a role the request
+removes, the grants are cleared and all its issues, `narrowed` and `unsupported`, are dropped with
+them; the issues of the roles the credential keeps follow the rules above. A request that only has `resolveMigrationIssues` is valid.
 
 Response `200`: the updated `Credential`. Errors: `400 invalid_request`, `404 not_found`.
 
