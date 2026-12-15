@@ -52,23 +52,29 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
 
 /// An extra line for a failed unyank, which an older registry does not know: it answers the
 /// route with its generic `404 Not found.` (a missing version says so by name) and the
-/// `unyank` login purpose with a `400` about the purpose. `main` only asks for it when the
-/// command is `unyank` or `login --unyank`, because the same answers mean other things elsewhere.
+/// `unyank` login purpose with a `400` about the purpose. The registry's own error code
+/// (`not_found`, `invalid_request`) must match as well, because a reverse proxy's HTML error
+/// page arrives with the code `unknown` and would otherwise look like an older registry.
+/// `main` only asks for it when the command is `unyank` or `login --unyank`, because the same
+/// answers mean other things elsewhere.
 pub fn unyank_hint(err: &anyhow::Error) -> Option<String> {
     let older = match core_error(err) {
         Some(Error::Api {
             status: 404,
+            code,
             message,
-            ..
-        }) => message
-            .trim()
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case("not found"),
+        }) => {
+            code == "not_found"
+                && message
+                    .trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("not found")
+        }
         Some(Error::Api {
             status: 400,
+            code,
             message,
-            ..
-        }) => message.contains("purpose"),
+        }) => code == "invalid_request" && message.contains("purpose"),
         _ => false,
     };
     older.then(|| {
@@ -196,24 +202,40 @@ mod tests {
 
     #[test]
     fn unyank_hint_recognises_an_older_registry() {
-        let api = |status, message: &str| {
+        let api = |status, code: &str, message: &str| {
             anyhow::Error::new(Error::Api {
                 status,
-                code: "x".into(),
+                code: code.into(),
                 message: message.into(),
             })
         };
-        assert!(unyank_hint(&api(404, "Not found."))
+        assert!(unyank_hint(&api(404, "not_found", "Not found."))
             .unwrap()
             .contains("older"));
         assert!(unyank_hint(&api(
             400,
+            "invalid_request",
             "`purpose` must be `pull`, `publish`, `yank` or `delete`."
         ))
         .is_some());
-        assert_eq!(unyank_hint(&api(404, "Version not found.")), None);
-        assert_eq!(unyank_hint(&api(404, "Package not found.")), None);
-        assert_eq!(unyank_hint(&api(403, "no")), None);
+        assert_eq!(
+            unyank_hint(&api(404, "not_found", "Version not found.")),
+            None
+        );
+        assert_eq!(
+            unyank_hint(&api(404, "not_found", "Package not found.")),
+            None
+        );
+        assert_eq!(unyank_hint(&api(403, "forbidden", "no")), None);
+        assert_eq!(unyank_hint(&api(404, "unknown", "Not Found")), None);
+        assert_eq!(
+            unyank_hint(&api(
+                400,
+                "unknown",
+                "`purpose` must be `pull`, `publish`, `yank` or `delete`."
+            )),
+            None
+        );
         assert_eq!(unyank_hint(&anyhow::anyhow!("boom")), None);
     }
 

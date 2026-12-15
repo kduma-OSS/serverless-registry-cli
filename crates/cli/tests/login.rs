@@ -433,7 +433,7 @@ async fn login_unyank_on_an_older_registry_points_to_its_version() {
         .and(path("/api/v1/auth/sessions"))
         .respond_with(error(
             400,
-            "validation",
+            "invalid_request",
             "`purpose` must be `pull`, `publish`, `yank` or `delete`.",
         ))
         .mount(&server)

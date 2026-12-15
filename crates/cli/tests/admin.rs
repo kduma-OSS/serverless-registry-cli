@@ -6,7 +6,7 @@ use common::{error, json, sreg, sreg_with, stdout_json};
 use predicates::prelude::*;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn yank_posts_to_the_encoded_version_path() {
@@ -293,6 +293,23 @@ async fn unyank_on_an_older_registry_points_to_its_version() {
             "hint: the registry may be older than the unyank support; check its version with \
              `sreg version --registry <url>`",
         ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unyank_behind_a_proxy_html_404_has_no_hint() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(404).set_body_raw(
+            "<html><body><h1>404 Not Found</h1></body></html>",
+            "text/html",
+        ))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["unyank", "cargo", "acme-core", "1.0.0"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("older than the unyank").not());
 }
 
 #[tokio::test(flavor = "multi_thread")]
