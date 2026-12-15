@@ -755,7 +755,7 @@ impl Credential {
     }
 }
 
-/// `GET /api/v1/credentials`.
+/// `GET /api/v2/credentials`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialList {
     /// Credentials sorted by project.
@@ -869,7 +869,7 @@ impl fmt::Debug for AddSecretResponse {
     }
 }
 
-/// `POST /api/v1/credentials` request.
+/// `POST /api/v2/credentials` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateCredentialRequest {
     /// Project slug.
@@ -949,7 +949,7 @@ impl CreateCredentialRequest {
     }
 }
 
-/// `POST /api/v1/credentials` response.
+/// `POST /api/v2/credentials` response.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateCredentialResponse {
     /// The created credential.
@@ -1018,14 +1018,14 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-/// `PATCH /api/v1/credentials/<project>` request.
+/// `PATCH /api/v2/credentials/<project>` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateGrantsRequest {
     /// The new, complete list of grants.
     pub grants: Vec<Grant>,
 }
 
-/// `PATCH /api/v1/credentials/<project>` request for credentials with roles: every field is
+/// `PATCH /api/v2/credentials/<project>` request for credentials with roles: every field is
 /// optional, at least one must be set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCredentialRequest {
@@ -1055,7 +1055,7 @@ pub struct UpdateCredentialRequest {
     pub resolve_migration_issues: Option<Vec<String>>,
 }
 
-/// `DELETE /api/v1/credentials/<project>`.
+/// `DELETE /api/v2/credentials/<project>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteCredentialResponse {
     /// The deleted project.
