@@ -396,13 +396,19 @@ operation."): the package listing, `reindex`, credentials, secrets, the GitHub l
 accept, the public grants and publishing, and so are the native protocol routes and the panel
 login. A delete of
 a whole package does not approve deleting one of its versions, nor the other way round. A yank does not approve an unyank, and an unyank does not approve a yank.
+A login token with the `yank` or `delete` role is checked on every request against the
+credential's current grants of that role, like a key; an operation they no longer cover is
+`403 forbidden` (for example "This credential's yank grants do not cover this version."), so
+narrowing the grants after an approval takes effect within the cache time of 2.4. A token
+carrying `admin` needs no grants.
 
 The token is `<project>:st.<payload>.<signature>`; the payload is base64url JSON
 `{ "typ": "st", "project", "entry", "exp", "scopes"?, "ops"? }` and the signature its HMAC-SHA256 under
 a key derived from `SESSION_SECRET` and `"st"`. Nothing is stored per token. On every request
-the Worker verifies the signature, `typ`, `exp` and `project`, that the credential is not
-lacks the role (`read` for a pull token, `publish` when `scopes` are present, `admin` when `ops`
-are present; a token never has both), and that the `login` entry named by
+the Worker verifies the signature, `typ`, `exp` and `project`, that the credential holds the
+token's role (`read` for a pull token, `publish` when `scopes` are present, and `admin` or the
+`yank` and/or `delete` role its operations need when `ops` are present; a token never has both),
+and that the `login` entry named by
 `entry` still exists and is active and its scope includes the role: expiring or removing the entry, deleting the credential or
 changing `SESSION_SECRET` ends every token it issued (within the cache time of 2.4).
 
@@ -1132,11 +1138,13 @@ Request:
 ```
 
 The Worker runs `head()` on every staged file and compares it with the declaration, checks
-immutability again (for an upload with `append: true`, the rules of 6.4.1), copies the files
-to their final keys (computing the adapter's extra digests on the way, see below), writes the
-version manifest (an append adds its entries to `files` with a
-conditional write, retried on conflict), rebuilds the package index (and npm dist-tags), and
-deletes the staged files.
+immutability again (for an upload with `append: true`, the rules of 6.4.1), writes the version
+manifest (an append adds its entries to `files` with a conditional write, retried on conflict),
+copies the files to their final keys (computing the adapter's extra digests on the way, see
+below), rebuilds the package index (and npm dist-tags), and deletes the staged files. When the
+copy fails, the commit deletes its manifest again (an append removes its file entries again) and
+rebuilds the package, because other requests may have indexed the provisional manifest in the
+meantime.
 
 Extra digests: an adapter may declare a static list of algorithms (`digests`, any of `sha1`,
 `md5`, `sha512`) for ecosystems whose clients verify more than SHA-256. `init` records the
@@ -1215,6 +1223,10 @@ Errors:
 - `400 upload_incomplete`: at least one staged file is missing (its `PUT` never completed).
   Nothing is published and the upload stays as it was: the client may finish the missing
   `PUT`s while the URLs are valid and commit again, or start again from `init`.
+- `400 invalid_request`: a repeated `commit` that has to finish its rebuild (below) while the
+  ecosystem is not enabled; the result stays unsettled.
+- `403 forbidden`: the credential's `publish` grants or the login token's scopes (2.6) do not cover
+  the package and version, also on a repeated `commit` that has to finish its rebuild.
 - `404 not_found`: `uploadId` unknown, expired (cleaned up) or created by another credential.
 - `409 upload_mismatch`: the size or SHA-256 of a staged file differs from the declaration.
   Nothing is published; start again from `init`.
@@ -1225,9 +1237,13 @@ Commit is idempotent: after a successful commit the Worker keeps a small record 
 under the upload's staging prefix until the cron removes it (24 hours), and a repeated
 `commit` with the same `uploadId` returns the same `201` body. A client that lost the response
 to `commit` can therefore simply retry it. The record is written once the manifest and the
-files are stored, before the index is rebuilt; when the rebuild does not settle (overlapping
-requests, `500 internal_error`), a repeated `commit` with the same `uploadId` finishes the
-rebuild and returns the `201` body instead of `409 version_exists`.
+files are stored, before the index is rebuilt; when the rebuild fails (`500 internal_error`),
+a repeated `commit` with the same `uploadId` finishes the rebuild and returns the `201` body
+instead of `409 version_exists`. A repeated `commit` that has to finish its rebuild runs the same
+checks as a first commit (role, grants, scopes, and `400 invalid_request` while the ecosystem is
+not enabled), and its result stays unsettled until the rebuild succeeds; a repeat of a settled
+commit checks nothing. The hourly cleanup repairs the index in any case (docs/spec.md,
+Concurrency).
 
 ### 6.6 `GET /api/v1/packages`
 
@@ -1412,7 +1428,8 @@ Response `200`:
 { "eco": "npm", "name": "@acme/sdk", "version": "2.3.1", "deleted": true }
 ```
 
-Errors: `404 not_found`.
+Errors: `404 not_found`. After a `500` the version may already be deleted, so repeating the
+request answers `404`; the hourly cleanup completes the rebuild of the index.
 
 ### 6.10 `DELETE /api/v1/packages/<eco>/<name>`
 
@@ -1426,7 +1443,8 @@ Response `200`:
 { "eco": "composer", "name": "acme/sdk", "deletedVersions": ["1.2.0", "1.1.0"] }
 ```
 
-Errors: `404 not_found`.
+Errors: `404 not_found`. After a `500` the versions may already be deleted; the hourly cleanup
+completes the rebuild of the index.
 
 ### 6.11 `POST /api/v1/packages/<eco>/<name>/reindex`
 
