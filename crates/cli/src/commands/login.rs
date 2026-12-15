@@ -35,9 +35,17 @@ pub async fn run(global: &GlobalArgs, out: &Output, args: &LoginArgs) -> anyhow:
 }
 
 /// A pull without options, otherwise a publish of the listed versions (`--publish`), a yank
-/// (`--yank`) or a delete (`--delete`, `--delete-package`). How many the registry accepts is
+/// (`--yank`), an unyank (`--unyank`) or a delete (`--delete`, `--delete-package`). How many the registry accepts is
 /// its `MAX_PUBLISH_SCOPES` setting, so it answers for the count.
 fn purpose(args: &LoginArgs) -> anyhow::Result<LoginPurpose> {
+    if !args.unyank.is_empty() {
+        let scopes = args
+            .unyank
+            .iter()
+            .map(|spec| parse_scope(spec).map(PackageScope::from))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        return Ok(LoginPurpose::Unyank { scopes });
+    }
     if !args.yank.is_empty() {
         let scopes = args
             .yank
@@ -165,6 +173,7 @@ mod tests {
         LoginArgs {
             publish: owned(publish),
             yank: owned(yank),
+            unyank: Vec::new(),
             delete: owned(delete),
             delete_package: owned(packages),
         }
@@ -193,6 +202,22 @@ mod tests {
         assert_eq!(
             purpose,
             LoginPurpose::Yank {
+                scopes: vec![PackageScope {
+                    eco: Ecosystem::Npm,
+                    package: "@acme/sdk".into(),
+                    version: Some("2.3.1".into()),
+                }]
+            }
+        );
+    }
+
+    #[test]
+    fn unyank_asks_for_the_listed_versions() {
+        let mut unyank = args(&[], &[], &[], &[]);
+        unyank.unyank = vec!["npm:@acme/sdk@2.3.1".to_owned()];
+        assert_eq!(
+            purpose(&unyank).unwrap(),
+            LoginPurpose::Unyank {
                 scopes: vec![PackageScope {
                     eco: Ecosystem::Npm,
                     package: "@acme/sdk".into(),
