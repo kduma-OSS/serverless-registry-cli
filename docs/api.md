@@ -1165,7 +1165,13 @@ Grants stored by Worker 0.5.0 use each ecosystem's native version syntax. The Wo
 them to the shared syntax (5.1.1) **when it reads them** (spec, "Grant versions"); no migration
 rewrites the records, and a record is stored in the new format by its next write. The
 conversion never widens access: every version a converted grant allows was allowed before,
-including versions published later. A conversion has one of three outcomes:
+including versions published later. The guarantee covers the `versions` of stored grants. Transitive
+access (5.3) follows the dependency constraints in the manifests, evaluated with the native
+semantics of the current version, which differ from 0.5.0 only for prerelease numbers above
+2^53 - 1: NuGet compares them exactly (0.5.0 rounded them), so a dependency range can reach a
+different set of versions, more or fewer; in Composer such a label no longer parses, so the
+constraint reaches nothing. Use `transitive: false` or list the versions to keep the old set
+exactly. A conversion has one of three outcomes:
 
 - **equivalent**: the new grant allows exactly what the old one did. Nothing is recorded.
 - **narrowed**: the new grant is **active** but allows less than the old one (for example a
