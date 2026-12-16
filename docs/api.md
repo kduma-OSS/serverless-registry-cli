@@ -224,7 +224,7 @@ within the scope of the secret that authenticated it:
 | `publish`   | `whoami`, `publish/init`, `publish/commit` (within its `publish` grants)                                                                                                            |
 | `yank`      | `whoami`, package listing (filtered by its `yank` grants), `yank` and `unyank` of the versions its `yank` grants cover                                                              |
 | `delete`    | `whoami`, package listing (filtered by its `delete` grants), `delete` of the versions its `delete` grants cover; a whole package only with a grant for all versions (`versions: *`) |
-| `deprecate` | `whoami`, package listing (filtered by its `deprecate` grants), setting and clearing the deprecation (6.8a) of the versions its `deprecate` grants cover                            |
+| `deprecate` | `whoami`, package listing (filtered by its `deprecate` grants), setting and clearing the deprecation (6.8.2) of the versions its `deprecate` grants cover                           |
 | `admin`     | `whoami`, package listing and generic feed (unfiltered), package administration (yank, unyank, delete and deprecate anywhere, reindex), credentials                                 |
 
 `yank`, `delete` and `deprecate` let an account manage packages without being an administrator: they
@@ -233,15 +233,15 @@ package listing never has `dependencies`. An `admin` may yank, unyank, delete an
 grants say. A `yank`/`delete`/`deprecate` secret is a `key`, a `gh` entry (for a job that yanks, see 2.5) or a
 `login` (2.6). A `login` that has a `yank`, `delete` or `deprecate` role in its scope signs in to the panel: a
 session started with it carries those roles (never `publish`), so the panel's "Yank" (or "Unyank"),
-"Delete" and "Deprecate" buttons, which call this API, work within the grants. Without `read` the panel shows
+"Deprecate" (or "Undeprecate") and "Delete" buttons, which call this API, work within the grants. Without `read` the panel shows
 only the packages the grants cover, their versions with those buttons and "Delete package"
 (with a grant for all versions), and no version pages, downloads, configuration or `/admin/*`.
 
 A login token approved for a yank, unyank, delete or deprecate (2.6) carries the `admin` role when the
 approving login holds `admin`; otherwise it carries the `yank` role (for a yank or an unyank),
-the `delete` role (for a delete) or the `deprecate` role (for a deprecate). It holds only the
-operations it names: it may call `whoami` and those yank, unyank, delete and deprecate routes and
-nothing else (the table above does not apply to it).
+the `delete` role (for a delete) or the `deprecate` role (for a deprecate). It holds only the operations it names: it may call `whoami`
+and those yank, unyank, delete and deprecate routes and nothing else (the table above does not apply to
+it).
 
 Any role may hold `key` and `gh` entries; a `publish` credential usually has `gh` entries and
 may also have `key` entries (for publishing from outside GitHub Actions). Any credential may also
@@ -353,7 +353,7 @@ yank, unyank, delete and deprecate logins; it never issues a pull, a publish or 
 to the panel (2.4).
 
 The flow (the CLI does it for `sreg login`, `sreg auth <ecosystem> --login`, `sreg generic get
---login`, `sreg <ecosystem> publish --login`, `sreg yank --login`, `sreg unyank --login`, `sreg deprecate --login`, `sreg delete --login`, `sreg login --unyank` and `sreg login --deprecate`):
+--login`, `sreg <ecosystem> publish --login`, `sreg yank --login`, `sreg unyank --login`, `sreg deprecate --login`, `sreg delete --login` and `sreg login --unyank`):
 
 1. The client calls `POST /api/v1/auth/sessions` (6.20) with what it needs: a pull, a
    publish of named package versions, or a yank, unyank, deprecate or delete of named versions or packages. It receives a signed session id, the page to open and a
@@ -575,7 +575,7 @@ interface PackageVersion {
   version: string;
   published: string; // RFC 3339, the first publish of the version (appends do not change it)
   yanked: boolean;
-  deprecated?: { message: string; at: string }; // present while deprecated (6.8a)
+  deprecated?: { message: string; at: string }; // present while deprecated (6.8.2)
   files: PackageFile[]; // in upload order; appended files come last
 }
 
@@ -588,7 +588,7 @@ interface Manifest {
   published: string; // RFC 3339
   publishedBy: string; // [<source>.]<project> of the credential that published it
   yanked: boolean;
-  deprecated?: { message: string; at: string }; // 6.8a; absent when not deprecated
+  deprecated?: { message: string; at: string }; // 6.8.2; absent when not deprecated
   native: Record<string, unknown>; // the init `manifest` as normalised by the adapter (generic: `meta`)
 }
 
@@ -596,7 +596,7 @@ interface Package {
   eco: Eco;
   name: string; // decoded, e.g. "@acme/sdk"
   versions: PackageVersion[]; // sorted by version precedence, highest first
-  abandoned?: true; // composer: every non-yanked version is deprecated (6.8a)
+  abandoned?: true; // composer: every non-yanked version is deprecated (6.8.2)
   dependencies?: PackageDependency[]; // kind "read" only, see 6.6
 }
 
@@ -762,8 +762,8 @@ packages depend on, as long as they are in this registry:
 | GET    | `/api/v1/packages/<eco>/<name>`                            | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.7     |
 | POST   | `/api/v1/packages/<eco>/<name>/<version>/yank`             | `yank`, `admin`                                | 6.8     |
 | POST   | `/api/v1/packages/<eco>/<name>/<version>/unyank`           | `yank`, `admin`                                | 6.8.1   |
-| POST   | `/api/v1/packages/<eco>/<name>/<version>/deprecate`        | `deprecate`, `admin`                           | 6.8a    |
-| DELETE | `/api/v1/packages/<eco>/<name>/<version>/deprecate`        | `deprecate`, `admin`                           | 6.8a    |
+| POST   | `/api/v1/packages/<eco>/<name>/<version>/deprecate`        | `deprecate`, `admin`                           | 6.8.2   |
+| DELETE | `/api/v1/packages/<eco>/<name>/<version>/deprecate`        | `deprecate`, `admin`                           | 6.8.2   |
 | DELETE | `/api/v1/packages/<eco>/<name>/<version>`                  | `delete`, `admin`                              | 6.9     |
 | DELETE | `/api/v1/packages/<eco>/<name>`                            | `delete`, `admin`                              | 6.10    |
 | POST   | `/api/v1/packages/<eco>/<name>/reindex`                    | `admin`                                        | 6.11    |
@@ -845,9 +845,9 @@ versions it may publish. A yank, unyank, delete or deprecate login token adds `"
 scope. When the scope includes `admin` (an admin approval), `roles` is `["admin"]`, `access` is
 `{}`, the legacy `kind` is `admin` and `grants` is `[]`. Otherwise (a yank, delete or deprecate role
 approval) `roles` holds the role its operations need (`["yank"]` for yank and unyank,
-`["delete"]` for delete, `["deprecate"]` for deprecate), `kind` is that role, `grants` are the
-credential's current grants for it, and `access` has that one key, e.g. `{ "yank": [ … ] }`. A
-client tells the two apart by `roles` (or `kind`): `admin` against `yank` / `delete` / `deprecate`.
+`["delete"]` for delete, `["deprecate"]` for deprecate), `kind` is that role, `grants` are the credential's current grants for
+it, and `access` has that one key, e.g. `{ "yank": [ … ] }`. A client tells the two apart by
+`roles` (or `kind`): `admin` against `yank` / `delete` / `deprecate`.
 
 `project` is `[<source>.]<project>` (e.g. `okta.shop-frontend` for a provider-backed
 credential); for an `_:gh.<jwt>` token it is the resolved project name, never `_` (2.5). Grants are returned as stored, with `transitive`; they are `[]` for `admin`.
@@ -1457,15 +1457,17 @@ Response `200`: the `PackageVersion` plus `eco` and `name`, as for 6.8:
 
 Errors: `404 not_found` (package or version, also an alias of another package, 1.3) and `403 forbidden`.
 
-### 6.8a `POST` and `DELETE /api/v1/packages/<eco>/<name>/<version>/deprecate`
+### 6.8.2 `POST` and `DELETE /api/v1/packages/<eco>/<name>/<version>/deprecate`
 
 Role `deprecate` (within its `deprecate` grants, 5.1) or `admin`; a `deprecate` credential outside its
 grants gets `403 forbidden`. `POST` takes `{ "message": "<text>" }` (1 to 1000 characters after trimming)
 and marks the version as deprecated, or replaces the message of a deprecated one; the manifest
-gets `deprecated: { message, at }`. `DELETE` takes no
-body and clears the deprecation; clearing a version that is not deprecated succeeds. A
-deprecation is independent of `yanked`: the version stays in the indexes, selectable and
-downloadable. Clients are warned where the ecosystem has a concept for it: npm gets the
+gets `deprecated: { message, at }`. Deprecating a version again with the same message (after
+trimming) succeeds and changes nothing, keeping the original `at`. `DELETE` takes no
+body and clears the deprecation; clearing a version that is not deprecated succeeds and changes
+nothing. A deprecation is independent of `yanked`: the version stays in the indexes, selectable
+and downloadable, and yank (6.8) and unyank (6.8.1) leave the deprecation as it is, as setting or
+clearing the deprecation leaves the yanked flag. Clients are warned where the ecosystem has a concept for it: npm gets the
 `deprecated` string on the version entry of the packument, NuGet a `deprecation` object
 (`reasons: ["Other"]`, `message`) on the registration's catalog entry, and the generic feed a
 `deprecated` object on the version (`{ message, at }`, section 8.5). Cargo, Swift and Maven have no
@@ -1480,7 +1482,7 @@ derived flag again.
 Response `200`: the `PackageVersion` (with `deprecated` while set) plus `eco` and `name`.
 
 Errors: `400 invalid_request` (`message` missing, empty or too long), `404 not_found`
-(package or version).
+(package or version, also an alias of another package, 1.3) and `403 forbidden`.
 
 ### 6.9 `DELETE /api/v1/packages/<eco>/<name>/<version>`
 
@@ -1922,10 +1924,10 @@ Every scope of a `yank`, `unyank` or `deprecate` needs a `version`. A scope of a
 `version` out (or send `null`) to mean the whole package with every version; a version and the
 whole package of the same package may both be listed. `eco` is not allowed for them. The
 session is approved by a credential with the `admin` role or the role the operation needs
-(`yank` for a yank or an unyank, `delete` for a delete, `deprecate` for a deprecate), within its
-grants (2.6). The poll (6.21) then returns a token that lasts 15 minutes, with `"kind": "admin"`
-when the approving login holds `admin`, otherwise `"kind": "yank"` for a yank or an unyank,
-`"kind": "delete"` for a delete and `"kind": "deprecate"` for a deprecate.
+(`yank` for a yank or an unyank, `delete` for a delete, `deprecate` for a deprecate), within its grants (2.6). The poll
+(6.21) then returns a token that lasts 15 minutes, with `"kind": "admin"` when the approving
+login holds `admin`, otherwise `"kind": "yank"` for a yank or an unyank, `"kind": "delete"`
+for a delete and `"kind": "deprecate"` for a deprecate.
 
 `scopes` has 1 to `MAX_PUBLISH_SCOPES` entries (default 20, at most 100), and the resulting `url`
 may be at most 8000 characters (the signed session, scopes included, is in it); `eco` must be enabled, `version` valid for it, and `package` and
@@ -1964,8 +1966,8 @@ one returned with the session (`401 unauthorized` otherwise). Responses:
   }
   ```
 
-  `kind` is `read` for a pull and `publish` for a publish. For a yank, unyank, delete or deprecate
-  it is `admin` when the approving login holds `admin`, otherwise `yank` (a yank or an unyank),
+  `kind` is `read` for a pull and `publish` for a publish. For a yank, unyank, delete or deprecate it is
+  `admin` when the approving login holds `admin`, otherwise `yank` (a yank or an unyank),
   `delete` (a delete) or `deprecate` (a deprecate).
   `token` includes `TOKEN_PREFIX` when it is set.
 
@@ -2455,7 +2457,7 @@ qualifies.
 
 One version in the shape of 8.4; `?label=` filters its files. Errors: `404 not_found` when the
 version does not exist, is not covered by the grants, or is yanked and `?include=yanked` is
-not given. A deprecated version (6.8a) carries `"deprecated": { "message", "at" }` in this shape,
+not given. A deprecated version (6.8.2) carries `"deprecated": { "message", "at" }` in this shape,
 in the list of 8.4 and in the stored feed; it stays selectable and `latest` may point at it.
 
 ### 8.6 `GET /generic/<name>/<version>/<file>`
