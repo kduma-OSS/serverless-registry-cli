@@ -623,6 +623,80 @@ async fn unyank_with_login_uses_the_approved_admin_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn login_asks_for_a_deprecate_of_the_listed_versions() {
+    let server = login_server("admin").await;
+
+    sreg(
+        &server,
+        &[
+            "login",
+            "--no-browser",
+            "--deprecate",
+            "npm:@acme/sdk@2.3.1",
+        ],
+    )
+    .await
+    .success()
+    .stdout(predicate::eq(format!("export REGISTRY_TOKEN='{ISSUED}'\n")))
+    .stderr(predicate::str::contains("admin token to DEPRECATE"))
+    .stderr(predicate::str::contains("npm @acme/sdk 2.3.1"));
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({
+            "purpose": "deprecate",
+            "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+        })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deprecate_with_login_uses_the_approved_admin_token() {
+    let server = login_server("admin").await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/deprecate"))
+        .and(header("authorization", format!("Bearer {ISSUED}").as_str()))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "npm", "name": "@acme/sdk", "version": "2.3.1",
+                "published": "2026-10-28T10:12:00Z", "yanked": false, "files": [],
+                "deprecated": { "message": "Use 2.4.0", "at": "2026-10-29T10:00:00Z" }
+            }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    sreg(
+        &server,
+        &[
+            "deprecate",
+            "npm",
+            "@acme/sdk",
+            "2.3.1",
+            "-m",
+            "Use 2.4.0",
+            "--login",
+            "--no-browser",
+        ],
+    )
+    .await
+    .success()
+    .stdout(predicate::str::contains("Deprecated npm @acme/sdk 2.3.1"));
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({
+            "purpose": "deprecate",
+            "scopes": [{ "eco": "npm", "package": "@acme/sdk", "version": "2.3.1" }]
+        })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_unyank_login_stops_before_any_unyank() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
