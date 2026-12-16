@@ -1170,8 +1170,9 @@ access (5.3) follows the dependency constraints in the manifests, evaluated with
 semantics of the current version, which differ from 0.5.0 only for prerelease numbers above
 2^53 - 1: NuGet compares them exactly (0.5.0 rounded them), so a dependency range can reach a
 different set of versions, more or fewer; in Composer such a label no longer parses, so the
-constraint reaches nothing. Use `transitive: false` or list the versions to keep the old set
-exactly. A conversion has one of three outcomes:
+constraint reaches nothing. To keep the old set exactly, disable transitive access on the
+affected grants (`transitive: false`) and explicitly grant the dependency versions that should
+remain accessible; either step alone is not enough. A conversion has one of three outcomes:
 
 - **equivalent**: the new grant allows exactly what the old one did. Nothing is recorded.
 - **narrowed**: the new grant is **active** but allows less than the old one (for example a
