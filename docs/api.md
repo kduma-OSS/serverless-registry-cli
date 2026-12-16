@@ -799,7 +799,7 @@ Lexical rules:
 
 - `||` separates clauses; whitespace around it is optional, a single `|` is invalid. Each
   clause is trimmed and must not be empty. The canonical text uses `||`.
-- Tokens inside a clause are separated by spaces or tabs. A comparison operator (`>=`, `>`,
+- Tokens inside a clause are separated by blanks (spaces, tabs, CR, LF); the same blanks are trimmed around a clause. A comparison operator (`>=`, `>`,
   `<=`, `<`) is written directly against its version: `>=1.2.0`, not `>= 1.2.0`.
 - An interval has one or two comparators: at most one lower bound (`>=`, `>`) and one upper
   bound (`<=`, `<`), in either order; the canonical text puts the lower bound first. The
