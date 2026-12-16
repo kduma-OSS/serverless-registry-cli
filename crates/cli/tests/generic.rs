@@ -375,15 +375,22 @@ async fn invalid_input_fails_before_contacting_the_registry() {
 }
 
 async fn feed_server(storage_body: &'static [u8]) -> (MockServer, MockServer) {
+    feed_server_with(storage_body, json!({})).await
+}
+
+/// The feed of `feed_server`, with `extra` fields merged into the version (e.g. `deprecated`).
+async fn feed_server_with(
+    storage_body: &'static [u8],
+    extra: serde_json::Value,
+) -> (MockServer, MockServer) {
     let registry = MockServer::start().await;
     let storage = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/generic/tools%2Fcli/latest"))
         .and(query_param("label", "os:linux"))
         .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
-        .respond_with(json(
-            200,
-            json!({
+        .respond_with(json(200, {
+            let mut version = json!({
                 "name": "tools/cli", "version": "1.0.0", "published": "2026-10-28T10:12:00Z",
                 "yanked": false, "meta": {},
                 "files": [{
@@ -391,8 +398,13 @@ async fn feed_server(storage_body: &'static [u8]) -> (MockServer, MockServer) {
                     "labels": { "os": "linux" },
                     "url": format!("{}/generic/tools%2Fcli/1.0.0/cli-linux.tar.gz", registry.uri())
                 }]
-            }),
-        ))
+            });
+            version
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            version
+        }))
         .mount(&registry)
         .await;
     Mock::given(method("GET"))
@@ -415,6 +427,53 @@ async fn feed_server(storage_body: &'static [u8]) -> (MockServer, MockServer) {
         .mount(&storage)
         .await;
     (registry, storage)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_warns_about_a_deprecated_version_and_still_downloads() {
+    let deprecated =
+        json!({ "deprecated": { "message": "Use 2.0.0", "at": "2026-10-29T10:00:00Z" } });
+    let (registry, _storage) = feed_server_with(b"hello", deprecated.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("downloads");
+
+    sreg(
+        &registry,
+        &[
+            "generic",
+            "get",
+            "tools/cli",
+            "--label",
+            "os=linux",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    )
+    .await
+    .success()
+    .stderr(predicate::str::contains(
+        "warning: tools/cli 1.0.0 is deprecated: Use 2.0.0",
+    ));
+    assert_eq!(
+        std::fs::read(out.join("cli-linux.tar.gz")).unwrap(),
+        b"hello"
+    );
+
+    let (registry, _storage) = feed_server_with(b"hello", deprecated).await;
+    let assert = sreg(
+        &registry,
+        &[
+            "generic",
+            "get",
+            "tools/cli",
+            "--label",
+            "os=linux",
+            "--json",
+        ],
+    )
+    .await
+    .success();
+    assert_eq!(stdout_json(&assert)["deprecated"]["message"], "Use 2.0.0");
 }
 
 #[tokio::test(flavor = "multi_thread")]

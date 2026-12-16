@@ -12,6 +12,7 @@ fn help_lists_all_commands() {
         "version",
         "yank",
         "unyank",
+        "deprecate",
         "delete",
         #[cfg(feature = "composer")]
         "composer",

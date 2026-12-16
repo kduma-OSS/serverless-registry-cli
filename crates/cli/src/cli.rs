@@ -122,6 +122,10 @@ pub enum Command {
     /// Undo a yank so the version is offered for new installs again (admin or yank role)
     Unyank(VersionArgs),
 
+    /// Deprecate a version with a message, or with --undeprecate remove the deprecation; it
+    /// stays installable (admin or deprecate role)
+    Deprecate(DeprecateArgs),
+
     /// Delete a version, or with --all a whole package, from the registry (admin or delete role)
     Delete(DeleteArgs),
 
@@ -174,6 +178,7 @@ impl Command {
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
             Command::Unyank(_) => "unyank",
+            Command::Deprecate(_) => "deprecate",
             Command::Delete(_) => "delete",
             Command::Auth(_) => "auth",
             Command::Login(_) => "login",
@@ -569,6 +574,37 @@ pub struct VersionArgs {
 }
 
 #[derive(Args)]
+pub struct DeprecateArgs {
+    /// Ecosystem of the package
+    #[arg(value_enum)]
+    pub eco: PackageEcosystemArg,
+
+    /// Package name
+    pub name: String,
+
+    /// Version
+    pub version: String,
+
+    /// The warning shown to clients that support it (npm, NuGet, the generic feed)
+    #[arg(
+        long,
+        short = 'm',
+        value_name = "TEXT",
+        allow_hyphen_values = true,
+        required_unless_present = "undeprecate",
+        conflicts_with = "undeprecate"
+    )]
+    pub message: Option<String>,
+
+    /// Remove the deprecation of the version
+    #[arg(long)]
+    pub undeprecate: bool,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+#[derive(Args)]
 pub struct DeleteArgs {
     /// Ecosystem of the package
     #[arg(value_enum)]
@@ -635,40 +671,51 @@ pub struct LoginArgs {
 
     /// Ask for an admin token that may yank this package version (repeatable), written
     /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --unyank,
-    /// --delete or --delete-package
+    /// --deprecate, --delete or --delete-package
     #[arg(
         long = "yank",
         value_name = "ECO:PACKAGE@VERSION",
-        conflicts_with_all = ["publish", "unyank", "delete", "delete_package"]
+        conflicts_with_all = ["publish", "unyank", "deprecate", "delete", "delete_package"]
     )]
     pub yank: Vec<String>,
 
     /// Ask for an admin token that may unyank this package version (repeatable), written
-    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank, --delete
-    /// or --delete-package
+    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank,
+    /// --deprecate, --delete or --delete-package
     #[arg(
         long = "unyank",
         value_name = "ECO:PACKAGE@VERSION",
-        conflicts_with_all = ["publish", "yank", "delete", "delete_package"]
+        conflicts_with_all = ["publish", "yank", "deprecate", "delete", "delete_package"]
     )]
     pub unyank: Vec<String>,
 
+    /// Ask for an admin token that may deprecate (or clear the deprecation of) this package
+    /// version (repeatable), written <ecosystem>:<package>@<version>; cannot be combined with
+    /// --publish, --yank, --unyank, --delete or --delete-package
+    #[arg(
+        long = "deprecate",
+        value_name = "ECO:PACKAGE@VERSION",
+        conflicts_with_all = ["publish", "yank", "unyank", "delete", "delete_package"]
+    )]
+    pub deprecate: Vec<String>,
+
     /// Ask for an admin token that may delete this package version (repeatable), written
-    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank or --unyank
+    /// <ecosystem>:<package>@<version>; cannot be combined with --publish, --yank, --unyank
+    /// or --deprecate
     #[arg(
         long = "delete",
         value_name = "ECO:PACKAGE@VERSION",
-        conflicts_with_all = ["publish", "yank", "unyank"]
+        conflicts_with_all = ["publish", "yank", "unyank", "deprecate"]
     )]
     pub delete: Vec<String>,
 
     /// Ask for an admin token that may delete this whole package with every version
     /// (repeatable), written <ecosystem>:<package>; cannot be combined with --publish,
-    /// --yank or --unyank
+    /// --yank, --unyank or --deprecate
     #[arg(
         long = "delete-package",
         value_name = "ECO:PACKAGE",
-        conflicts_with_all = ["publish", "yank", "unyank"]
+        conflicts_with_all = ["publish", "yank", "unyank", "deprecate"]
     )]
     pub delete_package: Vec<String>,
 }
@@ -1100,6 +1147,59 @@ mod tests {
     }
 
     #[test]
+    fn deprecate_needs_exactly_one_of_message_and_undeprecate() {
+        let ok = Cli::try_parse_from(["sreg", "deprecate", "npm", "@acme/sdk", "2.3.1", "-m", "x"])
+            .unwrap();
+        let Command::Deprecate(args) = ok.command else {
+            panic!("expected deprecate");
+        };
+        assert_eq!(args.message.as_deref(), Some("x"));
+        assert!(!args.undeprecate);
+        assert!(Cli::try_parse_from(["sreg", "deprecate", "npm", "p", "1.0.0"]).is_err());
+        assert!(Cli::try_parse_from([
+            "sreg",
+            "deprecate",
+            "npm",
+            "p",
+            "1.0.0",
+            "-m",
+            "x",
+            "--undeprecate"
+        ])
+        .is_err());
+        let undo = Cli::try_parse_from(["sreg", "deprecate", "npm", "p", "1.0.0", "--undeprecate"])
+            .unwrap();
+        assert!(matches!(undo.command, Command::Deprecate(args) if args.undeprecate));
+    }
+
+    #[test]
+    fn deprecate_message_may_start_with_a_hyphen() {
+        let cli =
+            Cli::try_parse_from(["sreg", "deprecate", "npm", "p", "1.0.0", "-m", "- see 2.x"])
+                .unwrap();
+        let Command::Deprecate(args) = cli.command else {
+            panic!("expected deprecate");
+        };
+        assert_eq!(args.message.as_deref(), Some("- see 2.x"));
+    }
+
+    #[test]
+    fn login_deprecate_conflicts_with_the_other_purposes() {
+        assert!(Cli::try_parse_from(["sreg", "login", "--deprecate", "npm:p@1.0.0"]).is_ok());
+        for other in [
+            ["--publish", "npm:p@1.0.0"],
+            ["--yank", "npm:p@1.0.0"],
+            ["--unyank", "npm:p@1.0.0"],
+            ["--delete", "npm:p@1.0.0"],
+            ["--delete-package", "npm:p"],
+        ] {
+            let mut args = vec!["sreg", "login", "--deprecate", "npm:p@1.0.0"];
+            args.extend(other);
+            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn unyank_parses_positional_arguments_and_needs_the_exact_version() {
         let cli = Cli::try_parse_from(["sreg", "unyank", "npm", "@acme/sdk", "2.3.1"]).unwrap();
         assert_eq!(cli.command.name(), "unyank");
@@ -1122,6 +1222,7 @@ mod tests {
         for other in [
             ["--yank", "npm:a@1.0.0"],
             ["--publish", "npm:a@1.0.0"],
+            ["--deprecate", "npm:a@1.0.0"],
             ["--delete", "npm:a@1.0.0"],
             ["--delete-package", "npm:a"],
         ] {
@@ -1129,6 +1230,43 @@ mod tests {
             args.extend(other);
             assert!(Cli::try_parse_from(args).is_err(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn login_purposes_exclude_each_other_in_every_order() {
+        let flags = [
+            ["--publish", "npm:a@1.0.0"],
+            ["--yank", "npm:a@1.0.0"],
+            ["--unyank", "npm:a@1.0.0"],
+            ["--deprecate", "npm:a@1.0.0"],
+            ["--delete", "npm:a@1.0.0"],
+            ["--delete-package", "npm:a"],
+        ];
+        for first in flags {
+            for second in flags {
+                if first[0] == second[0] {
+                    continue;
+                }
+                // Deleting versions and whole packages is one purpose.
+                let deletes = ["--delete", "--delete-package"];
+                if deletes.contains(&first[0]) && deletes.contains(&second[0]) {
+                    continue;
+                }
+                let mut args = vec!["sreg", "login"];
+                args.extend(first);
+                args.extend(second);
+                assert!(Cli::try_parse_from(args).is_err(), "{first:?} {second:?}");
+            }
+        }
+        let delete = Cli::try_parse_from([
+            "sreg",
+            "login",
+            "--delete",
+            "npm:a@1.0.0",
+            "--delete-package",
+            "npm:b",
+        ]);
+        assert!(delete.is_ok());
     }
 
     #[test]
