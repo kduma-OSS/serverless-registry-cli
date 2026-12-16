@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sreg unyank <eco> <name> <version>` undoes a yank so the version is offered for new installs
+  again (admin or `yank` role; `--oidc` and `--login` work as for `sreg yank`), and
+  `sreg login --unyank <eco>:<package>@<version>` asks for an admin token for exactly those
+  unyanks. Both need a registry that supports unyanking; against an older one `sreg` prints a
+  hint to check its version with `sreg version --registry <url>`.
 - `sreg deprecate <eco> <name> <version> --message <text>` (and `--undeprecate`) marks a
   version deprecated without yanking it: it stays installable and clients that support it
   (npm, NuGet, the generic feed) show the message. It works with an admin, or a credential with
