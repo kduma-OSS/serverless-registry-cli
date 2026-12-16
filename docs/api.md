@@ -412,8 +412,8 @@ operation."), every other route is `403 forbidden` ("This login token may not pe
 operation."): the package listing, `reindex`, credentials, secrets, the GitHub lookup, bucket
 accept, the public grants and publishing, and so are the native protocol routes and the panel
 login. A delete of
-a whole package does not approve deleting one of its versions, nor the other way round. A yank does not approve an unyank, and an unyank does not approve a yank.
-A login token with the `yank` or `delete` role is checked on every request against the
+a whole package does not approve deleting one of its versions, nor the other way round. A yank does not approve an unyank, and an unyank does not approve a yank; a deprecate approves neither, and neither approves a deprecate.
+A login token with the `yank`, `delete` or `deprecate` role is checked on every request against the
 credential's current grants of that role, like a key; an operation they no longer cover is
 `403 forbidden` (for example "This credential's yank grants do not cover this version."), so
 narrowing the grants after an approval takes effect within the cache time of 2.4. A token
@@ -558,7 +558,7 @@ interface Credential {
   delete_grants: Grant[]; // [] without the "delete" role
   deprecate_grants: Grant[]; // [] without the "deprecate" role
   include_public: boolean; // read with the public grants too (2.4); false without the "read" role
-  /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank" or "delete" (in that order). */
+  /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank", "delete" or "deprecate" (in that order). */
   kind: Kind;
   /** Deprecated: the grants of `kind` ([] for "admin"). */
   grants: Grant[];
@@ -598,7 +598,7 @@ interface Package {
   eco: Eco;
   name: string; // decoded, e.g. "@acme/sdk"
   versions: PackageVersion[]; // sorted by version precedence, highest first
-  abandoned?: true; // composer: every non-yanked version is deprecated (6.8.2)
+  abandoned?: true; // composer: p2 marks it abandoned as every non-yanked version is deprecated (6.8.2)
   dependencies?: PackageDependency[]; // kind "read" only, see 6.6
 }
 
@@ -1475,11 +1475,13 @@ clearing the deprecation leaves the yanked flag. Clients are warned where the ec
 `deprecated` object on the version (`{ message, at }`, section 8.5). Cargo, Swift and Maven have no
 native concept and show nothing, and the panel marks deprecated versions in every ecosystem.
 
-Composer has only a per-package `abandoned`: a package whose every non-yanked version is deprecated
-gets `abandoned: true` on each entry of its `p2` metadata, with no separate setting. A value the
-published `composer.json` sets itself (`true` or a replacement package) is kept, and the derived
-`true` is added only where there is none; clearing the deprecation of any version removes the
-derived flag again.
+Composer has only a per-package `abandoned`, which it takes from the newest version: a package
+whose every non-yanked version is deprecated gets `abandoned: true` on each entry of its `p2`
+metadata, with no separate setting, unless the newest non-yanked version's published
+`composer.json` sets `abandoned` itself (`false`, `true` or a replacement package), which then
+decides alone. A value an older version's `composer.json` sets is kept on that entry, and the
+derived `true` is added only where there is none; clearing the deprecation of any version removes
+the derived flag again. The package's `abandoned` in the listing (6.7) follows the same rule.
 
 Response `200`: the `PackageVersion` (with `deprecated` while set) plus `eco` and `name`.
 
