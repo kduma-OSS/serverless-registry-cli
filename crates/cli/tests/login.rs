@@ -489,6 +489,27 @@ fn login_purposes_exclude_each_other() {
         ["login", "--unyank", "npm:a@1.0.0", "--yank", "npm:a@1.0.0"],
         [
             "login",
+            "--deprecate",
+            "npm:a@1.0.0",
+            "--unyank",
+            "npm:a@1.0.0",
+        ],
+        [
+            "login",
+            "--deprecate",
+            "npm:a@1.0.0",
+            "--yank",
+            "npm:a@1.0.0",
+        ],
+        [
+            "login",
+            "--deprecate",
+            "npm:a@1.0.0",
+            "--delete",
+            "npm:a@1.0.0",
+        ],
+        [
+            "login",
             "--unyank",
             "npm:a@1.0.0",
             "--delete",

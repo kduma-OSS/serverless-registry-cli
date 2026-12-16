@@ -1189,6 +1189,7 @@ mod tests {
         for other in [
             ["--publish", "npm:p@1.0.0"],
             ["--yank", "npm:p@1.0.0"],
+            ["--unyank", "npm:p@1.0.0"],
             ["--delete", "npm:p@1.0.0"],
             ["--delete-package", "npm:p"],
         ] {
@@ -1221,6 +1222,7 @@ mod tests {
         for other in [
             ["--yank", "npm:a@1.0.0"],
             ["--publish", "npm:a@1.0.0"],
+            ["--deprecate", "npm:a@1.0.0"],
             ["--delete", "npm:a@1.0.0"],
             ["--delete-package", "npm:a"],
         ] {
@@ -1228,6 +1230,43 @@ mod tests {
             args.extend(other);
             assert!(Cli::try_parse_from(args).is_err(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn login_purposes_exclude_each_other_in_every_order() {
+        let flags = [
+            ["--publish", "npm:a@1.0.0"],
+            ["--yank", "npm:a@1.0.0"],
+            ["--unyank", "npm:a@1.0.0"],
+            ["--deprecate", "npm:a@1.0.0"],
+            ["--delete", "npm:a@1.0.0"],
+            ["--delete-package", "npm:a"],
+        ];
+        for first in flags {
+            for second in flags {
+                if first[0] == second[0] {
+                    continue;
+                }
+                // Deleting versions and whole packages is one purpose.
+                let deletes = ["--delete", "--delete-package"];
+                if deletes.contains(&first[0]) && deletes.contains(&second[0]) {
+                    continue;
+                }
+                let mut args = vec!["sreg", "login"];
+                args.extend(first);
+                args.extend(second);
+                assert!(Cli::try_parse_from(args).is_err(), "{first:?} {second:?}");
+            }
+        }
+        let delete = Cli::try_parse_from([
+            "sreg",
+            "login",
+            "--delete",
+            "npm:a@1.0.0",
+            "--delete-package",
+            "npm:b",
+        ]);
+        assert!(delete.is_ok());
     }
 
     #[test]
