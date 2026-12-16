@@ -1172,8 +1172,12 @@ including versions published later. A conversion has one of three outcomes:
   NuGet interval no longer admits prereleases inside it). The grant is replaced and a
   `MigrationIssue` with `status: "narrowed"` records the `original` grant, the active `result`
   and the `reason`.
-- **unsupported**: the old rule has no safe equivalent (for example `!=`, or a constraint that
-  did not parse in 0.5.0 and matched nothing). The grant is **inactive**: it is in no grant list,
+- **unsupported**: the old rule has no safe equivalent (for example `!=`, a constraint that
+  did not parse in 0.5.0 and matched nothing, a NuGet bound with a numeric prerelease
+  identifier above 2^53 - 1, which 0.5.0 compared inexactly, or a Composer prerelease label
+  followed by a number above 2^53 - 1, which 0.5.0 compared as text; the last two apply to
+  stored 0.5.0 grants only, not to the "Add to public" proposals built from manifest
+  constraints). The grant is **inactive**: it is in no grant list,
   so it takes no part in authorisation, listings, de-duplication, transitive access or
   `whoami`, and only a `MigrationIssue` with `status: "unsupported"` (`result: null`) remains,
   so an administrator sees it and decides.
@@ -1328,7 +1332,7 @@ it, and `access` has that one key, e.g. `{ "yank": [ … ] }`. A client tells th
 `roles` (or `kind`): `admin` against `yank` / `delete`.
 
 `project` is `[<source>.]<project>` (e.g. `okta.shop-frontend` for a provider-backed
-credential); for an `_:gh.<jwt>` token it is the resolved project name, never `_` (2.5). Grants are returned as stored, in the shared syntax (5.1.1), with `transitive`; they are `[]` for `admin`. Only **active** grants are listed: an inactive grant left by migration 5 (5.4) takes no part in any access decision and is not shown here, and `whoami` has no `migrationIssues`.
+credential); for an `_:gh.<jwt>` token it is the resolved project name, never `_` (2.5). Grants are returned as stored, in the shared syntax (5.1.1), with `transitive`; they are `[]` for `admin`. Only **active** grants are listed: an inactive grant left by the translation of 0.5.0 grants (5.4) takes no part in any access decision and is not shown here, and `whoami` has no `migrationIssues`.
 
 ### 6.4 `POST /api/v1/publish/init`
 
