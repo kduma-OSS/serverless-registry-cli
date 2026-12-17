@@ -56,7 +56,7 @@ impl fmt::Display for Kind {
 pub struct Grant {
     /// Ecosystem the grant applies to.
     pub eco: Ecosystem,
-    /// Exact package name or a pattern with a trailing `*`.
+    /// Exact package name, a trailing `*` pattern or a Maven subgroup pattern (`com.acme.*:*`).
     pub package: String,
     /// Version expression in the grant syntax shared by all ecosystems (clauses joined by
     /// `||`, wildcards such as `1.*` or `2.0.0-beta.*`, `@pre`, ranges such as
@@ -76,11 +76,20 @@ pub struct Grant {
     pub dependency: Option<bool>,
 }
 
+fn valid_maven_group(group: &str) -> bool {
+    group.split('.').all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    })
+}
+
 impl Grant {
     /// Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`.
     ///
-    /// The value is split at the first two `:` (for maven, whose package names contain one
-    /// `:`, at the first three), so the version expression may contain spaces, `||`, `*` and
+    /// A Maven coordinate contains its own `:`, except for a standalone wildcard or prefix
+    /// pattern. The version expression may contain spaces, `||`, `*` and
     /// `@pre` (`npm:@acme/sdk:1.* || 2.0.0-beta.*:false`) and is kept verbatim: it is
     /// validated by the registry only. `versions` defaults to `*`. A rest ending in
     /// `:true` or `:false` sets `transitive`, which is otherwise left to the registry's
@@ -98,14 +107,23 @@ impl Grant {
         let eco = Ecosystem::from_str(eco).map_err(|_| {
             invalid("unknown ecosystem, expected one of composer, npm, cargo, nuget, generic, swift, maven")
         })?;
-        // A maven package is `groupId:artifactId`: its own `:` is not a separator.
-        let separators = if eco == Ecosystem::Maven { 2 } else { 1 };
+        // In `maven:*:1.*` the wildcard is already the entire package pattern.
+        let maven_pattern = eco == Ecosystem::Maven
+            && rest
+                .split(':')
+                .next()
+                .is_some_and(|part| part.ends_with('*'));
+        let separators = if eco == Ecosystem::Maven && !maven_pattern {
+            2
+        } else {
+            1
+        };
         let mut parts = rest.splitn(separators + 1, ':');
         let package_parts: Vec<&str> = parts.by_ref().take(separators).collect();
         if package_parts.len() < separators || package_parts.iter().any(|part| part.is_empty()) {
             return Err(invalid("missing package"));
         }
-        let package = package_parts.join(":");
+        let mut package = package_parts.join(":");
         let rest = parts.next().unwrap_or("*");
         let (rest, dependency) = if rest == "dependency" {
             ("*", Some(true))
@@ -115,7 +133,7 @@ impl Grant {
                 None => (rest, None),
             }
         };
-        let (versions, transitive) = match rest.rsplit_once(':') {
+        let (mut versions, transitive) = match rest.rsplit_once(':') {
             Some((versions, "true")) => (versions, Some(true)),
             Some((versions, "false")) => (versions, Some(false)),
             _ => (rest, None),
@@ -129,6 +147,22 @@ impl Grant {
             .is_some_and(|pos| pos != package.len() - 1)
         {
             return Err(invalid("`*` may only be the last character of the package"));
+        }
+        // Only an explicit version distinguishes `group.*:*:1.*` from the legacy
+        // `group.*:*` (package `group.*`, all versions). Strip the flags before deciding.
+        if maven_pattern {
+            if let Some((artifact, expression)) = versions.split_once(':') {
+                if artifact != "*"
+                    || !package.strip_suffix(".*").is_some_and(valid_maven_group)
+                    || expression.contains(':')
+                {
+                    return Err(invalid(
+                        "expected a Maven subgroup pattern like com.acme.*:*",
+                    ));
+                }
+                package.push_str(":*");
+                versions = expression;
+            }
         }
         if versions.trim().is_empty() {
             return Err(invalid("empty version constraint"));
@@ -1283,6 +1317,36 @@ mod tests {
     }
 
     #[test]
+    fn maven_patterns_keep_their_package_and_versions_through_display() {
+        for (package, versions) in [
+            ("*", "*"),
+            ("*", "1.* || 2.0.0-beta.*"),
+            ("com.acme.vendor:*", "*"),
+            ("com.acme.vendor:sdk", "1.*"),
+            ("com.acme.*:*", "*"),
+            ("com.server_1.tools-2.*:*", ">=1.0.0 <2.0.0"),
+            ("com.acme.*", "*"),
+            ("com.acme*", "1.*"),
+            ("com.acme:dependency", "*"),
+        ] {
+            for suffix in ["", ":false", ":dependency", ":true:dependency"] {
+                let line = format!("maven:{package}:{versions}{suffix}");
+                let grant = Grant::parse_shorthand(&line).unwrap();
+                assert_eq!(grant.package, package, "{line}");
+                assert_eq!(grant.versions, versions, "{line}");
+                assert_eq!(grant.to_string(), line);
+            }
+        }
+        assert_eq!(
+            Grant::parse_shorthand("maven:*").unwrap().to_string(),
+            "maven:*:*"
+        );
+        let coord = Grant::parse_shorthand("maven:com.acme:dependency").unwrap();
+        assert_eq!(coord.package, "com.acme:dependency");
+        assert_eq!(coord.dependency, None);
+    }
+
+    #[test]
     fn grant_transitive_is_omitted_from_requests_unless_set() {
         let grant = Grant::parse_shorthand("composer:acme/*").unwrap();
         let value = serde_json::to_value(&grant).unwrap();
@@ -1307,6 +1371,14 @@ mod tests {
             "composer:acme/*x:*",
             "composer:acme/sdk:",
             "npm:@acme/ sdk",
+            "npm:com.acme.*.*:*",
+            "maven:*:*:*",
+            "maven:com.acme*:*:*",
+            "maven:com..acme.*:*:*",
+            "maven:com/acme.*:*:*",
+            "maven:com.acme.*:sdk:*",
+            "maven:com.acme.*:*:",
+            "maven:com.acme.*:*:*:*",
         ] {
             assert!(
                 matches!(Grant::parse_shorthand(value), Err(Error::InvalidInput(_))),

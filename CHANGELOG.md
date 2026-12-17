@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Maven grants accept a subgroup pattern with an explicit version, for example
+  `maven:com.acme.*:*:1.*` for stable 1.x releases in all subgroups of `com.acme`.
+
+### Fixed
+
+- Parsing Maven grants preserves standalone wildcards and package prefixes when
+  reading back the CLI's text output, including `maven:*:*`.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added
