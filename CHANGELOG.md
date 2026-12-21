@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shared specification and API contract document NuGet SHA-512 archive checksums,
   backfill and reindex for older versions, and the separate lock-file and signature
   verification mechanisms. CLI behavior is unchanged.
+- Shared specification and API contract are synced with the Worker's `main` after 0.6.2: public
+  access and public repositories, `unyank`, the shared grant version syntax, the grant
+  operations under `/api/v2`, Maven subgroup grants, and package groups on public registries
+  and per credential (`group_display`). CLI behavior is unchanged.
 
 ## [0.2.3] - 2026-10-29
 
