@@ -37,6 +37,10 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
             "the token is not valid or has expired; sign in again with `sreg login` or --login"
                 .into(),
         ),
+        Some(Error::Gone {
+            replacement: Some(path),
+            ..
+        }) => Some(format!("use {path} instead")),
         Some(Error::VersionExists) => {
             Some("published versions are immutable; bump the version to publish again".into())
         }
@@ -244,5 +248,22 @@ mod tests {
         assert_eq!(code_for(&anyhow::anyhow!("boom")), FAILURE);
         let err = anyhow::Error::new(Error::InvalidInput("bad".into()));
         assert_eq!(code_for(&err), FAILURE);
+    }
+
+    #[test]
+    fn gone_shows_the_replacement_and_worker_too_old_fails_with_one() {
+        let gone = anyhow::Error::new(Error::Gone {
+            message: "moved".into(),
+            replacement: Some("/api/v2/credentials/x".into()),
+        });
+        assert_eq!(code_for(&gone), FAILURE);
+        assert_eq!(
+            hint_for(&gone).unwrap(),
+            "use /api/v2/credentials/x instead"
+        );
+        let old = anyhow::Error::new(Error::WorkerTooOld {
+            version: "0.5.2".into(),
+        });
+        assert_eq!(code_for(&old), FAILURE);
     }
 }
