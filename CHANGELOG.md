@@ -7,13 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-17
+
 ### Added
 
+- Maven grants accept a subgroup pattern with an explicit version, for example
+  `maven:com.acme.*:*:1.*` for stable 1.x releases in all subgroups of `com.acme`.
+
+### Fixed
+
+- Parsing Maven grants preserves standalone wildcards and package prefixes when
+  reading back the CLI's text output, including `maven:*:*`.
+
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- API models: `Credential.migration_issues` (`migrationIssues`), `MigrationIssue`,
+  `resolve_migration_issues` on the create and update requests, `VersionInfo.api_versions`
+  and error details in `ErrorBody`.
+- New errors: a Worker without `/api/v2` is reported as too old (`Error::WorkerTooOld`, exit
+  code `1`, no fallback to `/api/v1`), and a `410 gone` names its replacement
+  (`Error::Gone`, exit code `1`, hint `use <path> instead`).
+- Grant versions are the shared grant syntax of Worker 0.6.0 (`docs/api.md` 5.1), passed
+  through verbatim, e.g. `npm:@acme/sdk:1.* || 2.0.0-beta.*:false` and
+  `maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0`.
 - `sreg unyank <eco> <name> <version>` undoes a yank so the version is offered for new installs
   again (admin or `yank` role; `--oidc` and `--login` work as for `sreg yank`), and
   `sreg login --unyank <eco>:<package>@<version>` asks for an admin token for exactly those
   unyanks. Both need a registry that supports unyanking; against an older one `sreg` prints a
   hint to check its version with `sreg version --registry <url>`.
+
+### Changed
+
+- The credential operations of `sreg-core` (list, create, get, update grants and roles,
+  delete) use `/api/v2` and need Worker 0.6.0 or newer; secrets, `whoami`, `version`,
+  packages, publishing and login stay on `/api/v1`.
 
 ## [0.5.0] - 2026-11-30
 
@@ -329,7 +358,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `/` encoded as `%2F` (`/generic/acme%2Fplugin-foo/latest`), as the API contract
   requires.
 
-[Unreleased]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.2.3...v0.5.0
 [0.2.3]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/kduma-OSS/serverless-registry-cli/compare/v0.2.1...v0.2.2
