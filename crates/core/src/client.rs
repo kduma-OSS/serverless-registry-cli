@@ -1,10 +1,18 @@
-//! HTTP client of the registry API (`/api/v1`).
+//! HTTP client of the registry API (`/api/v1` and, for credential management, `/api/v2`).
 //!
 //! Every request carries `User-Agent: sreg/<version>`, `X-Client-Version`,
 //! `Accept: application/json` and, when a token is configured,
 //! `Authorization: Bearer <token>`. Error responses are mapped to [`Error`]:
 //! `426` to [`Error::ClientTooOld`], `409 version_exists` to [`Error::VersionExists`],
-//! `409 file_exists` to [`Error::FileExists`] and everything else to [`Error::Api`].
+//! `409 file_exists` to [`Error::FileExists`], `410 gone` to [`Error::Gone`] and everything
+//! else to [`Error::Api`].
+//!
+//! Credential management (list, create, get, update, delete) lives under `/api/v2` since
+//! Worker 0.6.0; secrets, `whoami`, `version`, packages, publishing and login stay on
+//! `/api/v1`. When a `/api/v2` call answers `404 not_found`, the client asks
+//! `GET /api/v1/version` once: a Worker without `v2` in `apiVersions` yields
+//! [`Error::WorkerTooOld`], otherwise the original error is returned. A `/api/v2` call is
+//! never retried through `/api/v1`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -183,6 +191,13 @@ impl Client {
     /// Each segment is percent-encoded on its own, so `/` in a package name becomes `%2F`.
     pub fn endpoint(&self, segments: &[&str]) -> Result<Url> {
         let mut all = vec!["api", "v1"];
+        all.extend_from_slice(segments);
+        self.url(&all)
+    }
+
+    /// The URL of the API endpoint made of `segments` under `/api/v2`.
+    pub fn endpoint_v2(&self, segments: &[&str]) -> Result<Url> {
+        let mut all = vec!["api", "v2"];
         all.extend_from_slice(segments);
         self.url(&all)
     }
@@ -373,44 +388,72 @@ impl Client {
             .await
     }
 
-    /// `GET /api/v1/credentials`.
+    /// `GET /api/v2/credentials`.
     pub async fn credentials(&self) -> Result<CredentialList> {
-        self.get(&["credentials"]).await
+        self.send_v2(Method::GET, &["credentials"], None, self.retry)
+            .await
     }
 
-    /// `POST /api/v1/credentials`.
+    /// `POST /api/v2/credentials`.
     pub async fn create_credential(
         &self,
         request: &CreateCredentialRequest,
     ) -> Result<CreateCredentialResponse> {
-        self.post(&["credentials"], Some(request)).await
+        let body = serde_json::to_value(request)?;
+        self.send_v2(
+            Method::POST,
+            &["credentials"],
+            Some(body),
+            RetryPolicy::none(),
+        )
+        .await
     }
 
-    /// `GET /api/v1/credentials/<project>`.
+    /// `GET /api/v2/credentials/<project>`.
     pub async fn credential(&self, project: &str) -> Result<Credential> {
-        self.get(&["credentials", project]).await
+        self.send_v2(Method::GET, &["credentials", project], None, self.retry)
+            .await
     }
 
-    /// `PATCH /api/v1/credentials/<project>`.
+    /// `PATCH /api/v2/credentials/<project>`.
     pub async fn update_grants(&self, project: &str, grants: &[Grant]) -> Result<Credential> {
-        let body = UpdateGrantsRequest {
+        let body = serde_json::to_value(UpdateGrantsRequest {
             grants: grants.to_vec(),
-        };
-        self.patch(&["credentials", project], &body).await
+        })?;
+        self.send_v2(
+            Method::PATCH,
+            &["credentials", project],
+            Some(body),
+            RetryPolicy::none(),
+        )
+        .await
     }
 
-    /// `PATCH /api/v1/credentials/<project>` with roles and/or the grants of each role.
+    /// `PATCH /api/v2/credentials/<project>` with roles and/or the grants of each role.
     pub async fn update_credential(
         &self,
         project: &str,
         request: &UpdateCredentialRequest,
     ) -> Result<Credential> {
-        self.patch(&["credentials", project], request).await
+        let body = serde_json::to_value(request)?;
+        self.send_v2(
+            Method::PATCH,
+            &["credentials", project],
+            Some(body),
+            RetryPolicy::none(),
+        )
+        .await
     }
 
-    /// `DELETE /api/v1/credentials/<project>`.
+    /// `DELETE /api/v2/credentials/<project>`.
     pub async fn delete_credential(&self, project: &str) -> Result<DeleteCredentialResponse> {
-        self.delete::<_, ()>(&["credentials", project], None).await
+        self.send_v2(
+            Method::DELETE,
+            &["credentials", project],
+            None,
+            RetryPolicy::none(),
+        )
+        .await
     }
 
     /// `POST /api/v1/credentials/<project>/secrets`.
@@ -473,6 +516,41 @@ impl Client {
     ) -> Result<T> {
         let url = self.endpoint(segments)?;
         self.send_to(method, url, body, retry, timeout).await
+    }
+
+    /// Sends a request to `/api/v2`, telling a Worker without it from a genuine `404`.
+    async fn send_v2<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: Option<serde_json::Value>,
+        retry: RetryPolicy,
+    ) -> Result<T> {
+        let url = self.endpoint_v2(segments)?;
+        match self.send_to(method, url, body, retry, None).await {
+            Err(err) if is_any_404(&err) => Err(self.explain_v2_not_found(err).await),
+            other => other,
+        }
+    }
+
+    /// Asks `GET /api/v1/version` (once) whether the Worker serves `/api/v2`.
+    async fn explain_v2_not_found(&self, original: Error) -> Error {
+        match self.version().await {
+            Ok(info) => {
+                let has_v2 = info
+                    .api_versions
+                    .as_deref()
+                    .is_some_and(|versions| versions.iter().any(|v| v == "v2"));
+                if has_v2 {
+                    original
+                } else {
+                    Error::WorkerTooOld {
+                        version: info.version,
+                    }
+                }
+            }
+            Err(_) => original,
+        }
     }
 
     async fn send_to<T: DeserializeOwned>(
@@ -598,6 +676,12 @@ impl Client {
     }
 }
 
+/// Any `404`, whatever the body: a Worker without `/api/v2` may answer from its panel or
+/// assets with a non-JSON body.
+fn is_any_404(err: &Error) -> bool {
+    matches!(err, Error::Api { status: 404, .. })
+}
+
 /// Maps a non-2xx response to an [`Error`].
 pub fn error_from_response(
     status: StatusCode,
@@ -610,16 +694,29 @@ pub fn error_from_response(
         };
     }
 
-    let (code, message) = match serde_json::from_slice::<ErrorBody>(body) {
-        Ok(body) => (body.error, body.message),
+    let (code, message, details) = match serde_json::from_slice::<ErrorBody>(body) {
+        Ok(body) => (body.error, body.message, body.details),
         Err(_) => (
             "unknown".to_owned(),
             status
                 .canonical_reason()
                 .unwrap_or("unexpected response")
                 .to_owned(),
+            None,
         ),
     };
+
+    if status == StatusCode::GONE {
+        let replacement = details
+            .as_ref()
+            .and_then(|details| details.get("replacement"))
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+        return Error::Gone {
+            message,
+            replacement,
+        };
+    }
 
     if status == StatusCode::CONFLICT && code == "version_exists" {
         return Error::VersionExists;
