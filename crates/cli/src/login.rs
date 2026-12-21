@@ -48,6 +48,7 @@ fn describe(purpose: &LoginPurpose) -> String {
             text
         }
         LoginPurpose::Yank { scopes } => list("Requesting an admin token to YANK:", scopes),
+        LoginPurpose::Unyank { scopes } => list("Requesting an admin token to UNYANK:", scopes),
         LoginPurpose::Delete { scopes } => list("Requesting an admin token to DELETE:", scopes),
     }
 }
@@ -122,6 +123,21 @@ mod tests {
         assert_eq!(
             describe(&purpose),
             "Requesting a token to publish:\n  composer acme/sdk 1.4.0\n  npm @acme/sdk 2.0.0"
+        );
+    }
+
+    #[test]
+    fn describes_an_unyank() {
+        let purpose = LoginPurpose::Unyank {
+            scopes: vec![PackageScope {
+                eco: Ecosystem::Npm,
+                package: "@acme/sdk".into(),
+                version: Some("2.3.1".into()),
+            }],
+        };
+        assert_eq!(
+            describe(&purpose),
+            "Requesting an admin token to UNYANK:\n  npm @acme/sdk 2.3.1"
         );
     }
 }

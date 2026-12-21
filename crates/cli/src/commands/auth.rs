@@ -218,7 +218,8 @@ impl Target {
             },
             Ecosystem::Generic => {
                 bail!(
-                    "generic packages have no package manager; pass --token to `sreg generic get`"
+                    "generic packages have no package manager; pass --token to `sreg generic get` \
+                     (or no token at all for public packages)"
                 )
             }
             Ecosystem::Swift => Target::Swift {

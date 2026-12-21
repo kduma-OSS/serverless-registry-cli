@@ -11,6 +11,7 @@ fn help_lists_all_commands() {
         "auth",
         "version",
         "yank",
+        "unyank",
         "delete",
         #[cfg(feature = "composer")]
         "composer",
