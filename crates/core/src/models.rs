@@ -13,8 +13,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::error::{Error, Result};
-use crate::login::PublishScope;
-use crate::packager::Ecosystem;
+use crate::packager::{AnyEcosystem, Ecosystem};
 
 /// Role of a credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -54,8 +53,10 @@ impl fmt::Display for Kind {
 /// Access to a set of packages and versions of one ecosystem.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
-    /// Ecosystem the grant applies to.
-    pub eco: Ecosystem,
+    /// Ecosystem the grant applies to. The registry may list grants of an ecosystem this
+    /// build does not know; they are kept as sent, so a list read from the registry can be
+    /// shown and sent back unchanged.
+    pub eco: AnyEcosystem,
     /// Exact package name or a pattern with a trailing `*`.
     pub package: String,
     /// Version constraint in the ecosystem's syntax; `*` means all versions.
@@ -84,9 +85,11 @@ impl Grant {
         };
 
         let (eco, rest) = value.split_once(':').unwrap_or((value, ""));
-        let eco = Ecosystem::from_str(eco).map_err(|_| {
-            invalid("unknown ecosystem, expected one of composer, npm, cargo, nuget, generic, swift, maven")
-        })?;
+        if eco.is_empty() {
+            return Err(invalid("missing ecosystem"));
+        }
+        // Typed by the user, so strict: an ecosystem this build does not know is refused.
+        let eco = Ecosystem::from_str(eco)?;
         // A maven package is `groupId:artifactId`: its own `:` is not a separator.
         let separators = if eco == Ecosystem::Maven { 2 } else { 1 };
         let mut parts = rest.splitn(separators + 1, ':');
@@ -116,7 +119,7 @@ impl Grant {
         }
 
         Ok(Grant {
-            eco,
+            eco: eco.into(),
             package,
             versions: versions.to_owned(),
             transitive,
@@ -191,10 +194,24 @@ pub struct Whoami {
     pub access: Access,
     /// A publish login token only: the package versions it may publish, and nothing else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scopes: Vec<PublishScope>,
+    pub scopes: Vec<TokenScope>,
     /// A yank or delete login token only: the operations it may perform, and nothing else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ops: Vec<TokenOperation>,
+}
+
+/// A package version a publish login token was approved for (`scopes` of
+/// `GET /api/v1/whoami`). The read-side twin of
+/// [`PublishScope`](crate::login::PublishScope), which stays limited to the ecosystems
+/// this build can publish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenScope {
+    /// Ecosystem of the package.
+    pub eco: AnyEcosystem,
+    /// Package name as the registry stores it.
+    pub package: String,
+    /// The version the token may publish.
+    pub version: String,
 }
 
 /// An operation a yank or delete login token was approved for (`ops` of
@@ -204,7 +221,7 @@ pub struct TokenOperation {
     /// `yank` or `delete`.
     pub op: String,
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Package name as the registry stores it.
     pub package: String,
     /// The version; absent for a delete of the whole package.
@@ -362,7 +379,7 @@ pub struct PublishedFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishCommitResponse {
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Package name.
     pub name: String,
     /// Published version.
@@ -411,7 +428,7 @@ pub struct VersionEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageEntry {
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Decoded package name.
     pub name: String,
     /// Versions, highest first.
@@ -443,7 +460,7 @@ pub struct PackageList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct YankResponse {
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Package name.
     pub name: String,
     /// The yanked version.
@@ -455,7 +472,7 @@ pub struct YankResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteVersionResponse {
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Package name.
     pub name: String,
     /// Deleted version.
@@ -469,7 +486,7 @@ pub struct DeleteVersionResponse {
 #[serde(rename_all = "camelCase")]
 pub struct DeletePackageResponse {
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Package name.
     pub name: String,
     /// Every version that was deleted.
@@ -480,7 +497,7 @@ pub struct DeletePackageResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReindexResponse {
     /// Ecosystem of the package.
-    pub eco: Ecosystem,
+    pub eco: AnyEcosystem,
     /// Package name.
     pub name: String,
     /// Number of version manifests the index was built from.
@@ -1113,7 +1130,7 @@ mod tests {
         for value in [
             "",
             "composer",
-            "pypi:requests:*",
+            ":acme/sdk",
             "composer::*",
             "composer:acme/*x:*",
             "composer:acme/sdk:",
@@ -1697,6 +1714,151 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(response.deleted_versions, ["1.2.0", "1.1.0"]);
+    }
+
+    #[test]
+    fn grant_shorthand_refuses_an_ecosystem_this_build_does_not_know() {
+        for (value, eco) in [("oci:acme/app:*", "oci"), ("NPM:@acme/sdk", "NPM")] {
+            let err = Grant::parse_shorthand(value).unwrap_err();
+            assert!(
+                matches!(&err, Error::UnsupportedEcosystem { eco: name } if name == eco),
+                "{value}: {err}"
+            );
+            assert!(err
+                .to_string()
+                .contains("this version of sreg does not support"));
+            assert!(err.to_string().contains("upgrade sreg"));
+        }
+    }
+
+    #[test]
+    fn a_grant_of_an_unknown_ecosystem_is_kept_as_sent() {
+        let body = json!({
+            "eco": "oci", "package": "acme/*", "versions": "*", "transitive": false
+        });
+        let grant: Grant = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(grant.eco.as_str(), "oci");
+        assert_eq!(grant.eco.known(), None);
+        assert_eq!(grant.to_string(), "oci:acme/*:*:false");
+        assert_eq!(serde_json::to_value(&grant).unwrap(), body);
+    }
+
+    #[test]
+    fn whoami_keeps_unknown_ecosystems_everywhere() {
+        let grants = json!([
+            { "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true },
+            { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": true }
+        ]);
+        let body = json!({
+            "project": "ci", "kind": "read", "grants": grants,
+            "roles": ["read", "publish", "yank", "delete"],
+            "access": {
+                "read": grants, "publish": grants, "yank": grants, "delete": grants
+            },
+            "scopes": [
+                { "eco": "oci", "package": "acme/app", "version": "1.4.0" },
+                { "eco": "composer", "package": "acme/sdk", "version": "1.4.0" }
+            ],
+            "ops": [
+                { "op": "yank", "eco": "oci", "package": "acme/app", "version": "1.4.0" },
+                { "op": "delete", "eco": "cargo", "package": "acme-core" }
+            ]
+        });
+        let whoami: Whoami = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(whoami.grants[0].eco, Ecosystem::Npm);
+        assert_eq!(whoami.grants[1].eco.as_str(), "oci");
+        for (_, grants) in whoami.role_grants() {
+            assert_eq!(grants[1].eco.as_str(), "oci");
+        }
+        assert_eq!(whoami.scopes[0].eco.as_str(), "oci");
+        assert_eq!(whoami.scopes[1].eco, Ecosystem::Composer);
+        assert_eq!(whoami.ops[0].eco.as_str(), "oci");
+        assert_eq!(serde_json::to_value(&whoami).unwrap(), body);
+    }
+
+    #[test]
+    fn package_lists_keep_packages_of_unknown_ecosystems() {
+        let body = json!({ "packages": [
+            { "eco": "composer", "name": "acme/sdk", "versions": [] },
+            { "eco": "oci", "name": "acme/app", "versions": [{
+                "version": "1.0.0", "published": "2026-10-28T10:12:00Z", "yanked": false,
+                "files": [{ "name": "manifest.json", "size": 2, "sha256": "ab" }]
+            }] }
+        ] });
+        let list: PackageList = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(list.packages[0].eco, Ecosystem::Composer);
+        assert_eq!(list.packages[1].eco.to_string(), "oci");
+        assert_eq!(list.packages[1].versions[0].version, "1.0.0");
+        assert_eq!(serde_json::to_value(&list).unwrap(), body);
+    }
+
+    #[test]
+    fn credentials_keep_grants_of_unknown_ecosystems() {
+        let grants = json!([
+            { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": true },
+            { "eco": "maven", "package": "org.acme:*", "versions": "*", "transitive": true }
+        ]);
+        let body = json!({ "credentials": [{
+            "project": "ci", "kind": "read",
+            "roles": ["read", "publish", "yank", "delete"],
+            "auth": [], "grants": grants,
+            "read_grants": grants, "publish_grants": grants,
+            "yank_grants": grants, "delete_grants": grants
+        }] });
+        let list: CredentialList = serde_json::from_value(body.clone()).unwrap();
+        let credential = &list.credentials[0];
+        assert_eq!(credential.read_grants[0].eco.as_str(), "oci");
+        assert_eq!(credential.delete_grants[1].eco, Ecosystem::Maven);
+        assert_eq!(serde_json::to_value(&list).unwrap(), body);
+
+        // The grants read from the registry can be sent back unchanged.
+        let update = UpdateGrantsRequest {
+            grants: credential.grants.clone(),
+        };
+        assert_eq!(serde_json::to_value(&update).unwrap()["grants"], grants);
+    }
+
+    #[test]
+    fn single_package_responses_keep_an_unknown_ecosystem() {
+        let yank = json!({
+            "eco": "oci", "name": "acme/app", "version": "1.0.0",
+            "published": "2026-10-28T10:12:00Z", "yanked": true, "files": []
+        });
+        let parsed: YankResponse = serde_json::from_value(yank.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), yank);
+
+        let deleted = json!({
+            "eco": "oci", "name": "acme/app", "version": "1.0.0", "deleted": true
+        });
+        let parsed: DeleteVersionResponse = serde_json::from_value(deleted.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), deleted);
+
+        let package = json!({ "eco": "oci", "name": "acme/app", "deletedVersions": ["1.0.0"] });
+        let parsed: DeletePackageResponse = serde_json::from_value(package.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), package);
+
+        let reindex = json!({ "eco": "oci", "name": "acme/app", "manifests": 3 });
+        let parsed: ReindexResponse = serde_json::from_value(reindex.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), reindex);
+
+        let commit = json!({
+            "eco": "oci", "name": "acme/app", "version": "1.0.0",
+            "url": "https://packages.example.com/x", "files": []
+        });
+        let parsed: PublishCommitResponse = serde_json::from_value(commit.clone()).unwrap();
+        assert_eq!(parsed.eco.as_str(), "oci");
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), commit);
+    }
+
+    #[test]
+    fn requests_that_act_on_an_ecosystem_refuse_an_unknown_one() {
+        let init = json!({
+            "eco": "oci", "name": "acme/app", "version": "1.0.0", "files": [], "manifest": {}
+        });
+        assert!(serde_json::from_value::<PublishInitRequest>(init).is_err());
+        let scope = json!({ "eco": "oci", "package": "acme/app", "version": "1.0.0" });
+        assert!(serde_json::from_value::<crate::login::PublishScope>(scope.clone()).is_err());
+        assert!(serde_json::from_value::<crate::login::PackageScope>(scope).is_err());
     }
 
     #[test]

@@ -31,6 +31,12 @@ fn main() -> ExitCode {
             };
             // Nothing sensible is left to do if printing the message fails.
             let _ = err.print();
+            // clap lists the values it accepts; say why a newer ecosystem is not among them.
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(eco) = cli::unsupported_ecosystem(&err, &args) {
+                eprintln!("{}", sreg_core::Error::UnsupportedEcosystem { eco });
+                eprintln!("hint: {}", exit::upgrade_hint());
+            }
             return ExitCode::from(code);
         }
     };

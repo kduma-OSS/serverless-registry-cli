@@ -83,11 +83,11 @@ fn parse_package(spec: &str) -> anyhow::Result<PackageScope> {
     })
 }
 
+/// The ecosystem of a spec the user typed. Strict: the token is for acting on the package,
+/// so an ecosystem this build does not know is an error that says so.
 fn parse_ecosystem(spec: &str, eco: &str) -> anyhow::Result<Ecosystem> {
-    Ecosystem::ALL
-        .into_iter()
-        .find(|candidate| candidate.as_str() == eco)
-        .with_context(|| format!("`{spec}`: unknown ecosystem `{eco}`"))
+    eco.parse::<Ecosystem>()
+        .with_context(|| format!("`{spec}`"))
 }
 
 /// Parses `<ecosystem>:<package>@<version>`. The ecosystem ends at the first `:` (a
@@ -218,6 +218,25 @@ mod tests {
         assert_eq!(scopes[0].version.as_deref(), Some("1.4.2"));
         assert_eq!(scopes[1].package, "org.acme:lib");
         assert_eq!(scopes[1].version, None);
+    }
+
+    #[test]
+    fn an_unknown_ecosystem_is_refused_as_unsupported_by_this_version() {
+        for spec in ["oci:acme/app@1.0.0", "NPM:acme@1.0.0"] {
+            let err = parse_scope(spec).unwrap_err();
+            let eco = spec.split(':').next().unwrap();
+            let message = format!("{err:#}");
+            assert!(message.contains(spec), "{message}");
+            assert!(
+                message.contains(&format!(
+                    "this version of sreg does not support the `{eco}` ecosystem"
+                )),
+                "{message}"
+            );
+            assert!(message.contains("upgrade sreg"), "{message}");
+        }
+        assert!(format!("{:#}", parse_package("oci:acme/app").unwrap_err())
+            .contains("does not support the `oci` ecosystem"));
     }
 
     #[test]

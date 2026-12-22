@@ -647,6 +647,34 @@ pub struct LoginArgs {
     pub delete_package: Vec<String>,
 }
 
+/// The ecosystem a usage error is about when this build does not know it, most likely
+/// because a newer release added it: the value clap refused for an `<ECO>` argument, or the
+/// unknown command of `sreg <eco> publish`. `args` is the command line that was parsed.
+///
+/// `None` for an ecosystem this build knows (for example `sreg auth generic`, or a publish
+/// command compiled out of this binary): clap's own message is the right one there.
+pub fn unsupported_ecosystem(err: &clap::Error, args: &[String]) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    let text = |kind| match err.get(kind) {
+        Some(ContextValue::String(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let eco = match err.kind() {
+        ErrorKind::InvalidValue if text(ContextKind::InvalidArg)? == "<ECO>" => {
+            text(ContextKind::InvalidValue)?
+        }
+        ErrorKind::InvalidSubcommand => {
+            let command = text(ContextKind::InvalidSubcommand)?;
+            args.windows(2)
+                .any(|pair| pair[0] == command && pair[1] == "publish")
+                .then_some(command)?
+        }
+        _ => return None,
+    };
+    (!eco.is_empty() && eco.parse::<Ecosystem>().is_err()).then(|| eco.to_owned())
+}
+
 /// Ecosystem selector for positional arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum EcosystemArg {
@@ -1071,6 +1099,47 @@ mod tests {
         assert_eq!(Ecosystem::from(args.eco), Ecosystem::Npm);
         assert_eq!(args.name, "@acme/sdk");
         assert_eq!(args.version, "2.3.1");
+    }
+
+    fn refused(args: &[&str]) -> Option<String> {
+        let Err(err) = Cli::try_parse_from(args) else {
+            panic!("{args:?} should be refused");
+        };
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        unsupported_ecosystem(&err, &args)
+    }
+
+    #[test]
+    fn an_unknown_ecosystem_argument_is_recognised_as_unsupported() {
+        for args in [
+            &["sreg", "yank", "oci", "acme/app", "1.0.0"][..],
+            &["sreg", "delete", "oci", "acme/app", "--all"],
+            &["sreg", "auth", "oci"],
+            &["sreg", "oci", "publish"],
+            &[
+                "sreg",
+                "--registry",
+                "https://r.example.com",
+                "oci",
+                "publish",
+                "--dry-run",
+            ],
+        ] {
+            assert_eq!(refused(args).as_deref(), Some("oci"), "{args:?}");
+        }
+        // Other usage errors are not about an ecosystem this build does not know.
+        for args in [
+            &["sreg", "yank", "npm"][..],
+            &["sreg", "yank", "npm", "a", "1", "--nope"],
+            &["sreg", "--help"],
+            // Known, only not something `auth` can configure.
+            &["sreg", "auth", "generic"],
+            &["sreg", "oci"],
+            &["sreg", "frobnicate", "oci"],
+            &["sreg", "publish"],
+        ] {
+            assert_eq!(refused(args), None, "{args:?}");
+        }
     }
 
     #[test]

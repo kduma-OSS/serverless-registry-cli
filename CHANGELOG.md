@@ -17,6 +17,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `sreg` keeps working against a registry that has an ecosystem this version does not know
+  (a newer Worker may add one, such as `oci`). `sreg whoami` shows grants, publish scopes and
+  yank or delete operations of such an ecosystem with the identifier exactly as the registry
+  sent it, in the text output and in `--json`, instead of failing with a JSON error; the API
+  models read `eco` in every response (`whoami`, package lists and entries, credentials and
+  their grants, the publish, yank, delete and reindex answers) as the new
+  `sreg_core::AnyEcosystem`, which keeps an unknown identifier and writes it back unchanged.
+  Everything that acts on an ecosystem stays limited to the ones this version supports:
+  `sreg yank`, `sreg delete`, `sreg auth`, `sreg <eco> publish`, the `sreg login` scopes and
+  `Grant::parse_shorthand` refuse another one with "this version of sreg does not support
+  the `<eco>` ecosystem", a hint pointing to the releases, and exit code `1`. In the
+  library that is the new `Error::UnsupportedEcosystem`, which `Ecosystem::from_str` now
+  returns instead of `Error::InvalidInput`, and the `eco` fields of the response models
+  changed type from `Ecosystem` to `AnyEcosystem`. Requests are unchanged.
 - Shared specification and API contract document NuGet SHA-512 archive checksums,
   backfill and reindex for older versions, and the separate lock-file and signature
   verification mechanisms. CLI behavior is unchanged.
