@@ -7,10 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Docker and OCI images (ecosystem `oci`, Cargo feature `oci`, enabled by default):
+  - `sreg oci publish <layout> <repo>[:<tag>]` publishes a single- or multi-platform image
+    from an OCI layout, a directory or a tar, without Docker and without changing a byte.
+    `--version` names the version, `--tag` sets manual tags, `--image` picks one image of
+    several. Blobs the repository already has are not uploaded. When the version is already
+    published with the same digest, only the tags are set.
+  - `sreg oci tag` and `sreg oci untag` set and remove manual tags; `sreg oci gc` runs the
+    full garbage-collection scan of a repository, with `--dry-run` to only report.
+  - `sreg yank`, `sreg unyank`, `sreg delete` and the `sreg login` scopes accept `oci`. With
+    `--login`, commands that move a tag also ask to approve the version it points at now
+    (`--current` names it when it cannot be looked up).
+  - Signatures, SBOMs and other attached artifacts are refused for now, and so are
+    `docker save` archives.
+- `sreg-core`: `Client::set_tag`, `delete_tag` and `gc`, `publish_with` with progress events
+  and retagging, and the `oci` fields of the API models.
+
 ### Changed
 
+- Every `publish` command uploads up to four files at the same time, skips files the
+  registry reports as `present`, and starts again with a new `init` up to three times when
+  the registry answers `upload_stale`.
+- Publishing, yanking, unyanking and deleting wait and repeat the request when the registry
+  answers `429`, honouring `Retry-After`.
+- `Client::reindex` follows the registry's cursor until the reindex is complete.
 - `sreg` keeps working against a registry that has an ecosystem this version does not know
-  (a newer Worker may add one, such as `oci`). `sreg whoami` shows grants, publish scopes and
+  (a newer Worker may add one). `sreg whoami` shows grants, publish scopes and
   yank, unyank or delete operations of such an ecosystem with the identifier exactly as the registry
   sent it, in the text output and in `--json`, instead of failing with a JSON error; the API
   models read `eco` in every response (`whoami`, package lists and entries, credentials with
@@ -25,8 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed type from `Ecosystem` to `AnyEcosystem`. Requests are unchanged.
 - Shared specification and API contract are re-synced in full with the Worker repository
   and now specify the OCI module (ecosystem `oci`: Docker and OCI images, Helm charts,
-  referrers, the `/v2/` read protocol, `sreg oci` commands). The module is specified, not
-  implemented: this release contains no `sreg oci` command.
+  referrers, the `/v2/` read protocol, `sreg oci` commands).
 - Documentation: `docs/spec.md` and `docs/api.md` synced with the registry (the publication
   time each ecosystem reports for client-side cooldowns, data schema version 6, and package
   groups on public registries and per credential, `group_display`).
