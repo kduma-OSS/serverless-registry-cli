@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library that is the new `Error::UnsupportedEcosystem`, which `Ecosystem::from_str` now
   returns instead of `Error::InvalidInput`, and the `eco` fields of the response models
   changed type from `Ecosystem` to `AnyEcosystem`. Requests are unchanged.
+- Shared specification and API contract are re-synced in full with the Worker repository
+  and now specify the OCI module (ecosystem `oci`: Docker and OCI images, Helm charts,
+  referrers, the `/v2/` read protocol, `sreg oci` commands). The module is specified, not
+  implemented: this release contains no `sreg oci` command.
 - Shared specification and API contract document NuGet SHA-512 archive checksums,
   backfill and reindex for older versions, and the separate lock-file and signature
   verification mechanisms. CLI behavior is unchanged.
