@@ -85,7 +85,8 @@ fn init_logging(verbose: u8) {
         .with_target("sreg_eco_nuget", level)
         .with_target("sreg_eco_generic", level)
         .with_target("sreg_eco_swift", level)
-        .with_target("sreg_eco_maven", level);
+        .with_target("sreg_eco_maven", level)
+        .with_target("sreg_eco_oci", level);
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()

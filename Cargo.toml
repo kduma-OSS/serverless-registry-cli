@@ -9,6 +9,7 @@ members = [
     "crates/eco-nuget",
     "crates/eco-swift",
     "crates/eco-maven",
+    "crates/eco-oci",
     "crates/cli",
 ]
 
@@ -29,6 +30,7 @@ sreg-eco-generic = { path = "crates/eco-generic", version = "0.6.1" }
 sreg-eco-nuget = { path = "crates/eco-nuget", version = "0.6.1" }
 sreg-eco-swift = { path = "crates/eco-swift", version = "0.6.1" }
 sreg-eco-maven = { path = "crates/eco-maven", version = "0.6.1" }
+sreg-eco-oci = { path = "crates/eco-oci", version = "0.6.1" }
 
 # Command line and logging
 clap = { version = "4.6.7", features = ["derive", "env"] }

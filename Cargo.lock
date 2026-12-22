@@ -1657,6 +1657,7 @@ dependencies = [
  "sreg-eco-maven",
  "sreg-eco-npm",
  "sreg-eco-nuget",
+ "sreg-eco-oci",
  "sreg-eco-swift",
  "tar",
  "tempfile",
@@ -1762,6 +1763,18 @@ dependencies = [
  "tempfile",
  "tracing",
  "zip",
+]
+
+[[package]]
+name = "sreg-eco-oci"
+version = "0.6.1"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "serde_json",
+ "sreg-core",
+ "tar",
+ "tempfile",
 ]
 
 [[package]]

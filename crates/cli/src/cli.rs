@@ -113,6 +113,13 @@ pub enum Command {
         command: MavenCommand,
     },
 
+    /// Publish Docker and OCI images and manage their tags
+    #[cfg(feature = "oci")]
+    Oci {
+        #[command(subcommand)]
+        command: OciCommand,
+    },
+
     /// Show the identity and grants of the current token
     Whoami,
 
@@ -171,6 +178,10 @@ impl Command {
             Command::Maven {
                 command: MavenCommand::Publish(_),
             } => "maven publish",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Publish(_),
+            } => "oci publish",
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
             Command::Unyank(_) => "unyank",
@@ -446,6 +457,77 @@ pub struct MavenPublishArgs {
     /// Maven publishing runs no external tool; arguments after `--` are rejected
     #[arg(last = true, hide = true, value_name = "ARGS")]
     pub passthrough: Vec<std::ffi::OsString>,
+}
+
+#[cfg(feature = "oci")]
+#[derive(Subcommand)]
+pub enum OciCommand {
+    /// Publish an image from an OCI layout, byte for byte
+    Publish(OciPublishArgs),
+}
+
+/// Publishes an image, or another OCI artifact, from an OCI layout without recompressing
+/// anything: its digests stay the same. Layers the repository already has are not uploaded
+/// again.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciPublishArgs {
+    /// OCI layout: a directory, or a tar such as the output of `docker buildx build
+    /// --output type=oci,dest=image.tar .` or `skopeo copy … oci-archive:image.tar`
+    pub source: PathBuf,
+
+    /// Repository, optionally with a tag. A tag like 1.4.2 or v1.4.2-rc.1 is the version;
+    /// any other name (stable) is a manual tag. The registry computes latest, 1 and 1.4
+    /// from the versions, so these are refused
+    #[arg(value_name = "REPO[:TAG]")]
+    pub target: String,
+
+    /// Version to publish: a name that never moves, e.g. 1.4.2 or main-abc123. Without a
+    /// version the image is stored untagged and needs a manual tag
+    #[arg(long = "version", id = "package_version", value_name = "VERSION")]
+    pub version: Option<String>,
+
+    /// Manual tag to point at the image (repeatable); it moves if it exists. When the
+    /// version is already published with the same image, only the tags are set
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+
+    /// Image to publish when the layout holds several: its reference name or its digest
+    #[arg(long, value_name = "REF")]
+    pub image: Option<String>,
+
+    /// Files uploaded at the same time
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = sreg_core::publish::DEFAULT_PARALLEL_UPLOADS as u8,
+        value_parser = clap::value_parser!(u8).range(1..=32)
+    )]
+    pub parallel: u8,
+
+    /// Stop after the registry has accepted the upload declaration (`init`)
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Exit with 0 instead of 2 when the version is already published (409)
+    #[arg(long)]
+    pub skip_existing: bool,
+
+    #[command(flatten)]
+    pub holders: TagHolderArgs,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+/// Moving a tag also needs the approval of the version it points at now.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct TagHolderArgs {
+    /// With --login: a version one of the tags points at now, to be approved as well
+    /// (repeatable; looked up when REGISTRY_TOKEN may read the repository)
+    #[arg(long = "current", value_name = "VERSION", requires = "login")]
+    pub current: Vec<String>,
 }
 
 #[cfg(feature = "generic")]

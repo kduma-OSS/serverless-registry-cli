@@ -8,6 +8,8 @@ mod login;
 mod maven_settings;
 mod netrc;
 mod nuget_config;
+#[cfg(feature = "oci")]
+mod oci;
 #[cfg(any(
     feature = "composer",
     feature = "npm",
@@ -15,7 +17,8 @@ mod nuget_config;
     feature = "nuget",
     feature = "generic",
     feature = "swift",
-    feature = "maven"
+    feature = "maven",
+    feature = "oci"
 ))]
 mod publish;
 mod version;
@@ -33,6 +36,8 @@ use crate::cli::MavenCommand;
 use crate::cli::NpmCommand;
 #[cfg(feature = "nuget")]
 use crate::cli::NugetCommand;
+#[cfg(feature = "oci")]
+use crate::cli::OciCommand;
 #[cfg(feature = "swift")]
 use crate::cli::SwiftCommand;
 use crate::cli::{Cli, Command};
@@ -157,6 +162,10 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
             )
             .await
         }
+        #[cfg(feature = "oci")]
+        Command::Oci { command } => match command {
+            OciCommand::Publish(args) => oci::publish(global, &out, args).await,
+        },
         #[cfg(feature = "generic")]
         Command::Generic {
             command: GenericCommand::Publish(args),

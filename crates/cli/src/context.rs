@@ -74,7 +74,7 @@ pub async fn client_with_login(
     )?)
 }
 
-#[cfg(feature = "generic")]
+#[cfg(any(feature = "generic", feature = "oci"))]
 /// Whether a token is configured: a non-empty `--token`/`REGISTRY_TOKEN` or credentials in
 /// the registry URL.
 pub fn has_token(global: &GlobalArgs, registry: &RegistryUrl) -> bool {
