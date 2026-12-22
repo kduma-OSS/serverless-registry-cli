@@ -38,6 +38,10 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
             "the token is not valid or has expired; sign in again with `sreg login` or --login"
                 .into(),
         ),
+        Some(Error::Gone {
+            replacement: Some(path),
+            ..
+        }) => Some(format!("use {path} instead")),
         Some(Error::VersionExists) => {
             Some("published versions are immutable; bump the version to publish again".into())
         }
@@ -57,6 +61,40 @@ pub fn upgrade_hint() -> String {
         "this is sreg {}; newer releases are at {RELEASES_URL}",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// An extra line for a failed unyank, which an older registry does not know: it answers the
+/// route with its generic `404 Not found.` (a missing version says so by name) and the
+/// `unyank` login purpose with a `400` about the purpose. The registry's own error code
+/// (`not_found`, `invalid_request`) must match as well, because a reverse proxy's HTML error
+/// page arrives with the code `unknown` and would otherwise look like an older registry.
+/// `main` only asks for it when the command is `unyank` or `login --unyank`, because the same
+/// answers mean other things elsewhere.
+pub fn unyank_hint(err: &anyhow::Error) -> Option<String> {
+    let older = match core_error(err) {
+        Some(Error::Api {
+            status: 404,
+            code,
+            message,
+        }) => {
+            code == "not_found"
+                && message
+                    .trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("not found")
+        }
+        Some(Error::Api {
+            status: 400,
+            code,
+            message,
+        }) => code == "invalid_request" && message.contains("purpose"),
+        _ => false,
+    };
+    older.then(|| {
+        "the registry may be older than the unyank support; check its version with \
+         `sreg version --registry <url>`"
+            .into()
+    })
 }
 
 /// Lists the files a `--sole` label filter selects, so that the user can narrow it.
@@ -184,9 +222,65 @@ mod tests {
     }
 
     #[test]
+    fn unyank_hint_recognises_an_older_registry() {
+        let api = |status, code: &str, message: &str| {
+            anyhow::Error::new(Error::Api {
+                status,
+                code: code.into(),
+                message: message.into(),
+            })
+        };
+        assert!(unyank_hint(&api(404, "not_found", "Not found."))
+            .unwrap()
+            .contains("older"));
+        assert!(unyank_hint(&api(
+            400,
+            "invalid_request",
+            "`purpose` must be `pull`, `publish`, `yank` or `delete`."
+        ))
+        .is_some());
+        assert_eq!(
+            unyank_hint(&api(404, "not_found", "Version not found.")),
+            None
+        );
+        assert_eq!(
+            unyank_hint(&api(404, "not_found", "Package not found.")),
+            None
+        );
+        assert_eq!(unyank_hint(&api(403, "forbidden", "no")), None);
+        assert_eq!(unyank_hint(&api(404, "unknown", "Not Found")), None);
+        assert_eq!(
+            unyank_hint(&api(
+                400,
+                "unknown",
+                "`purpose` must be `pull`, `publish`, `yank` or `delete`."
+            )),
+            None
+        );
+        assert_eq!(unyank_hint(&anyhow::anyhow!("boom")), None);
+    }
+
+    #[test]
     fn other_errors_are_generic_failures() {
         assert_eq!(code_for(&anyhow::anyhow!("boom")), FAILURE);
         let err = anyhow::Error::new(Error::InvalidInput("bad".into()));
         assert_eq!(code_for(&err), FAILURE);
+    }
+
+    #[test]
+    fn gone_shows_the_replacement_and_worker_too_old_fails_with_one() {
+        let gone = anyhow::Error::new(Error::Gone {
+            message: "moved".into(),
+            replacement: Some("/api/v2/credentials/x".into()),
+        });
+        assert_eq!(code_for(&gone), FAILURE);
+        assert_eq!(
+            hint_for(&gone).unwrap(),
+            "use /api/v2/credentials/x instead"
+        );
+        let old = anyhow::Error::new(Error::WorkerTooOld {
+            version: "0.5.2".into(),
+        });
+        assert_eq!(code_for(&old), FAILURE);
     }
 }

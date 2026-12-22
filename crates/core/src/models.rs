@@ -23,11 +23,11 @@ pub enum Kind {
     Read,
     /// May publish packages covered by its grants.
     Publish,
-    /// May yank the versions covered by its grants.
+    /// May yank and unyank the versions covered by its grants.
     Yank,
     /// May delete the versions covered by its grants.
     Delete,
-    /// May administer the registry (and yank and delete anywhere).
+    /// May administer the registry (and yank, unyank and delete anywhere).
     Admin,
 }
 
@@ -57,30 +57,50 @@ pub struct Grant {
     /// build does not know; they are kept as sent, so a list read from the registry can be
     /// shown and sent back unchanged.
     pub eco: AnyEcosystem,
-    /// Exact package name or a pattern with a trailing `*`.
+    /// Exact package name, a trailing `*` pattern or a Maven subgroup pattern (`com.acme.*:*`).
     pub package: String,
-    /// Version constraint in the ecosystem's syntax; `*` means all versions.
+    /// Version expression in the grant syntax shared by all ecosystems (clauses joined by
+    /// `||`, wildcards such as `1.*` or `2.0.0-beta.*`, `@pre`, ranges such as
+    /// `>=2.0.0-rc.2 <3.0.0`; see `docs/api.md` 5.1). `*` (or an empty value) means all
+    /// versions. The CLI treats it as an opaque string: the registry validates it and
+    /// returns it in canonical form.
     pub versions: String,
     /// Whether a `read` grant also opens the packages its versions depend on. The registry
     /// always returns it; `None` omits it from a request, which the registry stores as
     /// `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transitive: Option<bool>,
+    /// Whether the package is granted as a dependency of other packages (`read` and public
+    /// grants): the registry lists it under the packages that need it. The registry returns it
+    /// only when `true`; `None` and `Some(false)` mean the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<bool>,
+}
+
+fn valid_maven_group(group: &str) -> bool {
+    group.split('.').all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    })
 }
 
 impl Grant {
-    /// Parses the CLI shorthand `eco:package[:versions[:transitive]]`.
+    /// Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`.
     ///
-    /// The value is split at the first two `:` (for maven, whose package names contain one
-    /// `:`, at the first three), so the version constraint may itself contain colons or
-    /// commas (`cargo:acme-core:>=1.4, <2`). `versions` defaults to `*`. A rest ending in
+    /// A Maven coordinate contains its own `:`, except for a standalone wildcard or prefix
+    /// pattern. The version expression may contain spaces, `||`, `*` and
+    /// `@pre` (`npm:@acme/sdk:1.* || 2.0.0-beta.*:false`) and is kept verbatim: it is
+    /// validated by the registry only. `versions` defaults to `*`. A rest ending in
     /// `:true` or `:false` sets `transitive`, which is otherwise left to the registry's
-    /// default (`true`).
+    /// default (`true`); a final `:dependency` (also right after the package) marks a
+    /// dependency grant.
     pub fn parse_shorthand(value: &str) -> Result<Self> {
         let invalid = |reason: &str| {
             Error::InvalidInput(format!(
                 "invalid grant `{value}`: {reason}; expected \
-                 <eco>:<package>[:<versions>[:<transitive>]]"
+                 <eco>:<package>[:<versions>[:<transitive>]][:dependency]"
             ))
         };
 
@@ -90,16 +110,33 @@ impl Grant {
         }
         // Typed by the user, so strict: an ecosystem this build does not know is refused.
         let eco = Ecosystem::from_str(eco)?;
-        // A maven package is `groupId:artifactId`: its own `:` is not a separator.
-        let separators = if eco == Ecosystem::Maven { 2 } else { 1 };
+        // In `maven:*:1.*` the wildcard is already the entire package pattern.
+        let maven_pattern = eco == Ecosystem::Maven
+            && rest
+                .split(':')
+                .next()
+                .is_some_and(|part| part.ends_with('*'));
+        let separators = if eco == Ecosystem::Maven && !maven_pattern {
+            2
+        } else {
+            1
+        };
         let mut parts = rest.splitn(separators + 1, ':');
         let package_parts: Vec<&str> = parts.by_ref().take(separators).collect();
         if package_parts.len() < separators || package_parts.iter().any(|part| part.is_empty()) {
             return Err(invalid("missing package"));
         }
-        let package = package_parts.join(":");
+        let mut package = package_parts.join(":");
         let rest = parts.next().unwrap_or("*");
-        let (versions, transitive) = match rest.rsplit_once(':') {
+        let (rest, dependency) = if rest == "dependency" {
+            ("*", Some(true))
+        } else {
+            match rest.strip_suffix(":dependency") {
+                Some(rest) => (rest, Some(true)),
+                None => (rest, None),
+            }
+        };
+        let (mut versions, transitive) = match rest.rsplit_once(':') {
             Some((versions, "true")) => (versions, Some(true)),
             Some((versions, "false")) => (versions, Some(false)),
             _ => (rest, None),
@@ -114,6 +151,22 @@ impl Grant {
         {
             return Err(invalid("`*` may only be the last character of the package"));
         }
+        // Only an explicit version distinguishes `group.*:*:1.*` from the legacy
+        // `group.*:*` (package `group.*`, all versions). Strip the flags before deciding.
+        if maven_pattern {
+            if let Some((artifact, expression)) = versions.split_once(':') {
+                if artifact != "*"
+                    || !package.strip_suffix(".*").is_some_and(valid_maven_group)
+                    || expression.contains(':')
+                {
+                    return Err(invalid(
+                        "expected a Maven subgroup pattern like com.acme.*:*",
+                    ));
+                }
+                package.push_str(":*");
+                versions = expression;
+            }
+        }
         if versions.trim().is_empty() {
             return Err(invalid("empty version constraint"));
         }
@@ -123,6 +176,7 @@ impl Grant {
             package,
             versions: versions.to_owned(),
             transitive,
+            dependency,
         })
     }
 }
@@ -130,10 +184,13 @@ impl Grant {
 impl fmt::Display for Grant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}:{}", self.eco, self.package, self.versions)?;
-        match self.transitive {
-            Some(transitive) => write!(f, ":{transitive}"),
-            None => Ok(()),
+        if let Some(transitive) = self.transitive {
+            write!(f, ":{transitive}")?;
         }
+        if self.dependency == Some(true) {
+            f.write_str(":dependency")?;
+        }
+        Ok(())
     }
 }
 
@@ -144,6 +201,9 @@ pub struct ErrorBody {
     pub error: String,
     /// Human-readable description.
     pub message: String,
+    /// Optional structured details, e.g. `{ "replacement": "/api/v2/..." }` of `410 gone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 /// `GET /api/v1/version`.
@@ -156,6 +216,32 @@ pub struct VersionInfo {
     pub min_client_version: String,
     /// Data schema version used by the Worker.
     pub schema_version: u64,
+    /// API versions the Worker serves (`["v1", "v2"]` since Worker 0.6.0); absent on older
+    /// Workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_versions: Option<Vec<String>>,
+}
+
+/// A grant of a 0.5.0 credential or public container that the translation to the shared
+/// version syntax could not carry over unchanged (`migrationIssues` of the `/api/v2`
+/// views).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationIssue {
+    /// Stable id within its container, `<role>-<index>` (for example `read-3`); pass it in
+    /// `resolveMigrationIssues` to acknowledge or discard the issue.
+    pub id: String,
+    /// The role whose grant list the grant belonged to: `read`, `publish`, `yank` or `delete`.
+    pub role: String,
+    /// `narrowed` (an active, narrower grant replaced it) or `unsupported` (inactive: no
+    /// grant replaced it).
+    pub status: String,
+    /// The 0.5.0 grant exactly as stored (native `versions`).
+    pub original: Grant,
+    /// The active grant that replaced it; `None` when `unsupported`.
+    #[serde(default)]
+    pub result: Option<Grant>,
+    /// Why the translation narrowed or dropped the grant.
+    pub reason: String,
 }
 
 /// The grants of each role a token may use (`access` of `GET /api/v1/whoami`).
@@ -699,6 +785,14 @@ pub struct Credential {
     /// Grants of the `delete` role; empty without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delete_grants: Vec<Grant>,
+    /// Grants that the migration to the shared version syntax narrowed or made inactive
+    /// (`/api/v2` only; empty for a Worker that predates it).
+    #[serde(
+        default,
+        rename = "migrationIssues",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub migration_issues: Vec<MigrationIssue>,
 }
 
 impl Credential {
@@ -712,7 +806,7 @@ impl Credential {
     }
 }
 
-/// `GET /api/v1/credentials`.
+/// `GET /api/v2/credentials`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialList {
     /// Credentials sorted by project.
@@ -826,7 +920,7 @@ impl fmt::Debug for AddSecretResponse {
     }
 }
 
-/// `POST /api/v1/credentials` request.
+/// `POST /api/v2/credentials` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateCredentialRequest {
     /// Project slug.
@@ -858,6 +952,13 @@ pub struct CreateCredentialRequest {
     /// refuses for a credential with both roles (the entry needs a `scope`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<AddSecretRequest>,
+    /// Ids of migration issues to acknowledge or discard (`/api/v2`).
+    #[serde(
+        default,
+        rename = "resolveMigrationIssues",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolve_migration_issues: Option<Vec<String>>,
 }
 
 impl CreateCredentialRequest {
@@ -873,6 +974,7 @@ impl CreateCredentialRequest {
             yank_grants: Vec::new(),
             delete_grants: Vec::new(),
             secret: None,
+            resolve_migration_issues: None,
         }
     }
 
@@ -893,11 +995,12 @@ impl CreateCredentialRequest {
             yank_grants: Vec::new(),
             delete_grants: Vec::new(),
             secret: Some(secret),
+            resolve_migration_issues: None,
         }
     }
 }
 
-/// `POST /api/v1/credentials` response.
+/// `POST /api/v2/credentials` response.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateCredentialResponse {
     /// The created credential.
@@ -966,14 +1069,14 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-/// `PATCH /api/v1/credentials/<project>` request.
+/// `PATCH /api/v2/credentials/<project>` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateGrantsRequest {
     /// The new, complete list of grants.
     pub grants: Vec<Grant>,
 }
 
-/// `PATCH /api/v1/credentials/<project>` request for credentials with roles: every field is
+/// `PATCH /api/v2/credentials/<project>` request for credentials with roles: every field is
 /// optional, at least one must be set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCredentialRequest {
@@ -993,9 +1096,17 @@ pub struct UpdateCredentialRequest {
     /// The new, complete list of `delete` grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_grants: Option<Vec<Grant>>,
+    /// Ids of migration issues to acknowledge or discard (`/api/v2`). Fixing an inactive
+    /// grant is sending the corrected grant in its role list together with its id here.
+    #[serde(
+        default,
+        rename = "resolveMigrationIssues",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolve_migration_issues: Option<Vec<String>>,
 }
 
-/// `DELETE /api/v1/credentials/<project>`.
+/// `DELETE /api/v2/credentials/<project>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteCredentialResponse {
     /// The deleted project.
@@ -1085,6 +1196,118 @@ mod tests {
     }
 
     #[test]
+    fn full_version_expressions_survive_parse_display_and_serde() {
+        let cases = [
+            (
+                "npm:@acme/sdk:1.* || 2.0.0-beta.*:false",
+                "1.* || 2.0.0-beta.*",
+                Some(false),
+                None,
+            ),
+            (
+                "composer:acme/sdk:1.2.* || 1.5.* @pre",
+                "1.2.* || 1.5.* @pre",
+                None,
+                None,
+            ),
+            (
+                "maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0",
+                ">=2.0.0-rc.2 <3.0.0",
+                None,
+                None,
+            ),
+            (
+                "nuget:Acme.SDK:1.2.0-* || =1.2.0",
+                "1.2.0-* || =1.2.0",
+                None,
+                None,
+            ),
+            (
+                "cargo:acme-core:1.*:false:dependency",
+                "1.*",
+                Some(false),
+                Some(true),
+            ),
+        ];
+        for (value, versions, transitive, dependency) in cases {
+            let grant = Grant::parse_shorthand(value).unwrap();
+            assert_eq!(grant.versions, versions, "{value}");
+            assert_eq!(grant.transitive, transitive, "{value}");
+            assert_eq!(grant.dependency, dependency, "{value}");
+            assert_eq!(grant.to_string(), value);
+            let json = serde_json::to_value(&grant).unwrap();
+            assert_eq!(json["versions"], versions);
+            let back: Grant = serde_json::from_value(json).unwrap();
+            assert_eq!(back, grant);
+        }
+    }
+
+    #[test]
+    fn migration_issue_and_resolve_ids_use_the_wire_names() {
+        let issue: MigrationIssue = serde_json::from_value(json!({
+            "id": "read-3", "role": "read", "status": "unsupported",
+            "original": { "eco": "npm", "package": "*", "versions": "^1.0" },
+            "result": null, "reason": "no equivalent"
+        }))
+        .unwrap();
+        assert_eq!(issue.id, "read-3");
+        assert!(issue.result.is_none());
+
+        let request = UpdateCredentialRequest {
+            resolve_migration_issues: Some(vec!["read-3".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({ "resolveMigrationIssues": ["read-3"] })
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateCredentialRequest::default()).unwrap(),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn error_body_keeps_optional_details() {
+        let body: ErrorBody = serde_json::from_value(json!({
+            "error": "gone", "message": "moved", "details": { "replacement": "/api/v2/x" }
+        }))
+        .unwrap();
+        assert_eq!(body.details.unwrap()["replacement"], "/api/v2/x");
+        let plain: ErrorBody =
+            serde_json::from_value(json!({ "error": "x", "message": "y" })).unwrap();
+        assert!(plain.details.is_none());
+    }
+
+    #[test]
+    fn grant_shorthand_marks_dependency_grants() {
+        let grant = Grant::parse_shorthand("npm:@acme/sdk:^2.0:false:dependency").unwrap();
+        assert_eq!(grant.versions, "^2.0");
+        assert_eq!(grant.transitive, Some(false));
+        assert_eq!(grant.dependency, Some(true));
+        assert_eq!(grant.to_string(), "npm:@acme/sdk:^2.0:false:dependency");
+        let bare = Grant::parse_shorthand("maven:com.acme:sdk:dependency").unwrap();
+        assert_eq!(bare.package, "com.acme:sdk");
+        assert_eq!(bare.versions, "*");
+        assert_eq!(bare.dependency, Some(true));
+        assert_eq!(
+            Grant::parse_shorthand("npm:@acme/sdk").unwrap().dependency,
+            None
+        );
+        let json = serde_json::to_value(&bare).unwrap();
+        assert_eq!(json["dependency"], true);
+        let plain: Grant = serde_json::from_value(serde_json::json!({
+            "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": true
+        }))
+        .unwrap();
+        assert_eq!(plain.dependency, None);
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("dependency")
+            .is_none());
+    }
+
+    #[test]
     fn grant_shorthand_reads_the_transitive_suffix() {
         let grant = Grant::parse_shorthand("npm:@acme/sdk:^2.0:false").unwrap();
         assert_eq!(grant.versions, "^2.0");
@@ -1108,6 +1331,36 @@ mod tests {
         assert_eq!(grant.package, "com.acme:*");
         assert_eq!(grant.versions, "*");
         assert!(Grant::parse_shorthand("maven:com.acme").is_err());
+    }
+
+    #[test]
+    fn maven_patterns_keep_their_package_and_versions_through_display() {
+        for (package, versions) in [
+            ("*", "*"),
+            ("*", "1.* || 2.0.0-beta.*"),
+            ("com.acme.vendor:*", "*"),
+            ("com.acme.vendor:sdk", "1.*"),
+            ("com.acme.*:*", "*"),
+            ("com.server_1.tools-2.*:*", ">=1.0.0 <2.0.0"),
+            ("com.acme.*", "*"),
+            ("com.acme*", "1.*"),
+            ("com.acme:dependency", "*"),
+        ] {
+            for suffix in ["", ":false", ":dependency", ":true:dependency"] {
+                let line = format!("maven:{package}:{versions}{suffix}");
+                let grant = Grant::parse_shorthand(&line).unwrap();
+                assert_eq!(grant.package, package, "{line}");
+                assert_eq!(grant.versions, versions, "{line}");
+                assert_eq!(grant.to_string(), line);
+            }
+        }
+        assert_eq!(
+            Grant::parse_shorthand("maven:*").unwrap().to_string(),
+            "maven:*:*"
+        );
+        let coord = Grant::parse_shorthand("maven:com.acme:dependency").unwrap();
+        assert_eq!(coord.package, "com.acme:dependency");
+        assert_eq!(coord.dependency, None);
     }
 
     #[test]
@@ -1135,6 +1388,14 @@ mod tests {
             "composer:acme/*x:*",
             "composer:acme/sdk:",
             "npm:@acme/ sdk",
+            "npm:com.acme.*.*:*",
+            "maven:*:*:*",
+            "maven:com.acme*:*:*",
+            "maven:com..acme.*:*:*",
+            "maven:com/acme.*:*:*",
+            "maven:com.acme.*:sdk:*",
+            "maven:com.acme.*:*:",
+            "maven:com.acme.*:*:*:*",
         ] {
             assert!(
                 matches!(Grant::parse_shorthand(value), Err(Error::InvalidInput(_))),
@@ -1816,6 +2077,37 @@ mod tests {
             grants: credential.grants.clone(),
         };
         assert_eq!(serde_json::to_value(&update).unwrap()["grants"], grants);
+    }
+
+    #[test]
+    fn migration_issues_and_dependency_grants_keep_unknown_ecosystems() {
+        let oci = json!({
+            "eco": "oci", "package": "acme/base", "versions": "1.*",
+            "transitive": false, "dependency": true
+        });
+        let npm = json!({ "eco": "npm", "package": "@acme/sdk", "versions": "^2.0" });
+        let body = json!({
+            "project": "ci", "kind": "read", "roles": ["read"], "auth": [],
+            "grants": [npm, oci], "read_grants": [npm, oci],
+            "migrationIssues": [
+                { "id": "read-0", "role": "read", "status": "narrowed",
+                  "original": oci, "result": oci, "reason": "narrower" },
+                { "id": "read-1", "role": "read", "status": "unsupported",
+                  "original": oci, "result": null, "reason": "no translation" },
+                { "id": "read-2", "role": "read", "status": "narrowed",
+                  "original": npm, "result": npm, "reason": "narrower" }
+            ]
+        });
+        let credential: Credential = serde_json::from_value(body.clone()).unwrap();
+        let issues = &credential.migration_issues;
+        assert_eq!(issues[0].original.eco.as_str(), "oci");
+        assert_eq!(issues[0].result.as_ref().unwrap().eco.as_str(), "oci");
+        assert_eq!(issues[2].original.eco, Ecosystem::Npm);
+        assert_eq!(
+            credential.grants[1].to_string(),
+            "oci:acme/base:1.*:false:dependency"
+        );
+        assert_eq!(serde_json::to_value(&credential).unwrap(), body);
     }
 
     #[test]

@@ -311,7 +311,7 @@ async fn whoami_shows_what_belongs_to_an_ecosystem_this_version_does_not_know() 
     let server = MockServer::start().await;
     let grants = json!([
         { "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true },
-        { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": false }
+        { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": false, "dependency": true }
     ]);
     let body = json!({
         "project": "ci", "kind": "read", "grants": grants,
@@ -326,6 +326,7 @@ async fn whoami_shows_what_belongs_to_an_ecosystem_this_version_does_not_know() 
         ],
         "ops": [
             { "op": "yank", "eco": "oci", "package": "acme/app", "version": "1.4.0" },
+            { "op": "unyank", "eco": "oci", "package": "acme/app", "version": "1.3.0" },
             { "op": "delete", "eco": "oci", "package": "acme/old" },
             { "op": "delete", "eco": "cargo", "package": "acme-core" }
         ]
@@ -346,6 +347,7 @@ async fn whoami_shows_what_belongs_to_an_ecosystem_this_version_does_not_know() 
         .stdout(predicate::str::contains("oci acme/app 1.4.0"))
         .stdout(predicate::str::contains("composer acme/sdk 1.4.0"))
         .stdout(predicate::str::contains("yank oci acme/app 1.4.0"))
+        .stdout(predicate::str::contains("unyank oci acme/app 1.3.0"))
         .stdout(predicate::str::contains(
             "delete oci acme/old (the whole package, every version)",
         ))
@@ -356,4 +358,40 @@ async fn whoami_shows_what_belongs_to_an_ecosystem_this_version_does_not_know() 
     // `--json` gives back exactly what the registry sent.
     let assert = sreg(&server, &["whoami", "--json"]).await.success();
     assert_eq!(stdout_json(&assert), body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoami_prints_full_version_expressions() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/whoami"))
+        .respond_with(json(
+            200,
+            json!({
+                "project": "shop-frontend",
+                "kind": "read",
+                "grants": [
+                    { "eco": "npm", "package": "@acme/sdk", "versions": "1.* || 2.0.0-beta.*", "transitive": false },
+                    { "eco": "composer", "package": "acme/sdk", "versions": "1.2.* || 1.5.* @pre", "transitive": true }
+                ]
+            }),
+        ))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["whoami"])
+        .await
+        .success()
+        .stdout(predicate::str::contains(
+            "npm       @acme/sdk  1.* || 2.0.0-beta.*  no",
+        ))
+        .stdout(predicate::str::contains(
+            "composer  acme/sdk   1.2.* || 1.5.* @pre  yes",
+        ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoami_response_of_a_0_5_worker_without_new_fields_parses() {
+    let server = whoami_server().await;
+    sreg(&server, &["whoami", "--json"]).await.success();
 }

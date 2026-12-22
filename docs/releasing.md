@@ -45,6 +45,11 @@ dist plan            # shows what a release would build
 `dist plan` (and the `plan` job on pull requests, `pr-run-mode = "plan"`) fails when
 the workflow is out of date with the configuration.
 
+The Apple Silicon runner (`aarch64-apple-darwin`) is overridden to `macos-15` in
+`[dist.github-custom-runners]` in `dist-workspace.toml`, because GitHub retired the
+`macos-14` image that dist 0.32 uses by default. The override can be dropped once a newer
+dist uses a supported default.
+
 ## Tags must match the package version
 
 The `Release` workflow builds the version that is in `Cargo.toml` and announces it under the
@@ -161,7 +166,10 @@ node scripts/bump-version.mjs --current             # the current version
 ## After the release
 
 1. **Check the `Release` run** linked from the summary. A failed build can be re-run
-   from the Actions tab; the tag and the release commit stay as they are.
+   from the Actions tab; the tag and the release commit stay as they are. The re-run uses
+   the workflow and `dist-workspace.toml` from the tag, so a failure caused by the
+   configuration (for example a retired runner) needs the fix on `main` and a new version
+   through Bump and release. The tag and its commit are never moved.
 2. **Check the action release.** For a stable release, the `Release` workflow ends with
    the `custom-release-action` job, which starts the action's release with the new
    version as its default `sreg-version` ([below](#releasing-the-github-action)). Its
