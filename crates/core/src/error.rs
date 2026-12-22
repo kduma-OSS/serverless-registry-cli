@@ -42,6 +42,16 @@ pub enum Error {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// An ecosystem this build does not know was named where one has to be acted on.
+    #[error(
+        "this version of sreg does not support the `{eco}` ecosystem (it supports composer, \
+         npm, cargo, nuget, generic, swift and maven); upgrade sreg if a newer release adds it"
+    )]
+    UnsupportedEcosystem {
+        /// The identifier as it was given.
+        eco: String,
+    },
+
     /// A GitHub Actions OIDC token could not be obtained.
     #[error("GitHub Actions OIDC: {0}")]
     Oidc(String),

@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `sreg` keeps working against a registry that has an ecosystem this version does not know
+  (a newer Worker may add one, such as `oci`). `sreg whoami` shows grants, publish scopes and
+  yank, unyank or delete operations of such an ecosystem with the identifier exactly as the registry
+  sent it, in the text output and in `--json`, instead of failing with a JSON error; the API
+  models read `eco` in every response (`whoami`, package lists and entries, credentials with
+  their grants and migration issues, the publish, yank, unyank, delete and reindex answers) as the new
+  `sreg_core::AnyEcosystem`, which keeps an unknown identifier and writes it back unchanged.
+  Everything that acts on an ecosystem stays limited to the ones this version supports:
+  `sreg yank`, `sreg unyank`, `sreg delete`, `sreg auth`, `sreg <eco> publish`, the `sreg login` scopes and
+  `Grant::parse_shorthand` refuse another one with "this version of sreg does not support
+  the `<eco>` ecosystem", a hint pointing to the releases, and exit code `1`. In the
+  library that is the new `Error::UnsupportedEcosystem`, which `Ecosystem::from_str` now
+  returns instead of `Error::InvalidInput`, and the `eco` fields of the response models
+  changed type from `Ecosystem` to `AnyEcosystem`. Requests are unchanged.
+- Shared specification and API contract are re-synced in full with the Worker repository
+  and now specify the OCI module (ecosystem `oci`: Docker and OCI images, Helm charts,
+  referrers, the `/v2/` read protocol, `sreg oci` commands). The module is specified, not
+  implemented: this release contains no `sreg oci` command.
 - Documentation: `docs/spec.md` and `docs/api.md` synced with the registry (the publication
   time each ecosystem reports for client-side cooldowns, data schema version 6, and package
   groups on public registries and per credential, `group_display`).

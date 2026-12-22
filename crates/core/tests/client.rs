@@ -546,6 +546,121 @@ fn debug_output_hides_the_token() {
     assert!(!format!("{client:?}").contains("k7Qx2mN9"));
 }
 
+#[tokio::test]
+async fn lists_keep_items_of_an_ecosystem_this_build_does_not_know() {
+    let server = MockServer::start().await;
+    let packages = json!({ "packages": [
+        { "eco": "composer", "name": "acme/sdk", "versions": [] },
+        { "eco": "oci", "name": "acme/app", "versions": [] }
+    ] });
+    let grants = json!([
+        { "eco": "npm", "package": "@acme/*", "versions": "*", "transitive": true },
+        { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": true }
+    ]);
+    let credential = json!({
+        "project": "ci", "kind": "read", "roles": ["read", "publish"], "auth": [],
+        "grants": grants, "read_grants": grants, "publish_grants": grants,
+        "migrationIssues": [{
+            "id": "read-1", "role": "read", "status": "narrowed",
+            "original": grants[1], "result": grants[1], "reason": "narrower"
+        }]
+    });
+    let unyanked = json!({
+        "eco": "oci", "name": "@acme/sdk", "version": "1.0.0",
+        "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+    });
+    let whoami = json!({
+        "project": "ci", "kind": "read", "grants": grants,
+        "roles": ["read", "publish"],
+        "access": { "read": grants, "publish": grants },
+        "scopes": [{ "eco": "oci", "package": "acme/app", "version": "1.0.0" }],
+        "ops": [{ "op": "delete", "eco": "oci", "package": "acme/app" }]
+    });
+    for (route, body) in [
+        ("/api/v1/packages", packages.clone()),
+        (
+            "/api/v2/credentials",
+            json!({ "credentials": [credential.clone()] }),
+        ),
+        ("/api/v2/credentials/ci", credential.clone()),
+        ("/api/v1/whoami", whoami.clone()),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ok(body))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v2/credentials"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "credential": credential,
+            "token": "ci:Q2w9Er7Ty5Ui3Op1As8Df6Gh4Jk2Lz0X"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/1.0.0/unyank"))
+        .respond_with(ok(unyanked.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/v2/credentials/ci"))
+        .and(body_json(json!({ "read_grants": grants })))
+        .respond_with(ok(credential.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Writing the grants back sends the unknown ecosystem as it was read.
+    Mock::given(method("PATCH"))
+        .and(path("/api/v2/credentials/ci"))
+        .and(body_json(json!({ "grants": grants })))
+        .respond_with(ok(credential.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+
+    let list = client.packages().await.unwrap();
+    assert_eq!(list.packages[0].eco, Ecosystem::Composer);
+    assert_eq!(list.packages[1].eco.as_str(), "oci");
+    assert_eq!(serde_json::to_value(&list).unwrap(), packages);
+
+    let list = client.credentials().await.unwrap();
+    assert_eq!(list.credentials[0].publish_grants[1].eco.as_str(), "oci");
+    let one = client.credential("ci").await.unwrap();
+    assert_eq!(serde_json::to_value(&one).unwrap(), credential);
+    let updated = client.update_grants("ci", &one.grants).await.unwrap();
+    assert_eq!(updated.grants[1].to_string(), "oci:acme/*:*:true");
+    let update = UpdateCredentialRequest {
+        read_grants: Some(one.read_grants.clone()),
+        ..Default::default()
+    };
+    let updated = client.update_credential("ci", &update).await.unwrap();
+    assert_eq!(updated, one);
+    let create = CreateCredentialRequest::single("ci", Kind::Read, vec![]);
+    let created = client.create_credential(&create).await.unwrap();
+    assert_eq!(created.credential, one);
+
+    let answer = client
+        .unyank(Ecosystem::Npm, "@acme/sdk", "1.0.0")
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(&answer).unwrap(), unyanked);
+
+    let me = client.whoami().await.unwrap();
+    assert_eq!(me.grants[0].eco, Ecosystem::Npm);
+    assert_eq!(me.scopes[0].eco.as_str(), "oci");
+    assert_eq!(serde_json::to_value(&me).unwrap(), whoami);
+    assert!(matches!(
+        me.ops[0].eco.supported(),
+        Err(Error::UnsupportedEcosystem { eco }) if eco == "oci"
+    ));
+}
+
 fn credential_json(extra: serde_json::Value) -> serde_json::Value {
     let mut value = json!({
         "project": "shop-frontend",

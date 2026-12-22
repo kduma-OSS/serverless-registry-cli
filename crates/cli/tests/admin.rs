@@ -217,6 +217,99 @@ async fn delete_with_oidc_lets_the_registry_resolve_the_project() {
     .success();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
+    let server = MockServer::start().await;
+    let body = json!({
+        "eco": "oci", "name": "@acme/sdk", "version": "2.3.1",
+        "published": "2026-10-28T10:12:00Z", "yanked": true, "files": []
+    });
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/yank"))
+        .respond_with(json(200, body.clone()))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["yank", "npm", "@acme/sdk", "2.3.1"])
+        .await
+        .success()
+        .stdout(predicate::str::contains("Yanked oci @acme/sdk 2.3.1"));
+    let assert = sreg(&server, &["yank", "npm", "@acme/sdk", "2.3.1", "--json"])
+        .await
+        .success();
+    assert_eq!(stdout_json(&assert), body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acting_on_an_unknown_ecosystem_is_refused_before_calling_the_registry() {
+    let server = MockServer::start().await;
+
+    for args in [
+        &["yank", "oci", "acme/app", "1.0.0"][..],
+        &["unyank", "oci", "acme/app", "1.0.0"],
+        &["delete", "oci", "acme/app", "1.0.0", "--yes"],
+        &["delete", "oci", "acme/app", "--all", "--yes"],
+        &["auth", "oci"],
+    ] {
+        sreg(&server, args)
+            .await
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("invalid value 'oci'"))
+            .stderr(predicate::str::contains(
+                "this version of sreg does not support the `oci` ecosystem",
+            ))
+            .stderr(predicate::str::contains("upgrade sreg"))
+            .stderr(predicate::str::contains(
+                "https://github.com/kduma-OSS/serverless-registry-cli/releases",
+            ));
+    }
+
+    // Publishing is a command per ecosystem, so there the unknown one is an unknown command.
+    sreg(&server, &["oci", "publish", "--dry-run"])
+        .await
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("unrecognized subcommand 'oci'"))
+        .stderr(predicate::str::contains(
+            "this version of sreg does not support the `oci` ecosystem",
+        ))
+        .stderr(predicate::str::contains("upgrade sreg"));
+
+    // An ecosystem this version knows is not reported as unsupported, even where it is not
+    // an accepted value.
+    sreg(&server, &["auth", "generic"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("invalid value 'generic'"))
+        .stderr(predicate::str::contains("does not support").not());
+
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unyank_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
+    let server = MockServer::start().await;
+    let body = json!({
+        "eco": "oci", "name": "@acme/sdk", "version": "2.3.1",
+        "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+    });
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/unyank"))
+        .respond_with(json(200, body.clone()))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1"])
+        .await
+        .success()
+        .stdout(predicate::str::contains("Unyanked oci @acme/sdk 2.3.1"));
+    let assert = sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1", "--json"])
+        .await
+        .success();
+    assert_eq!(stdout_json(&assert), body);
+}
+
 fn unyanked(version: &str) -> wiremock::ResponseTemplate {
     json(
         200,

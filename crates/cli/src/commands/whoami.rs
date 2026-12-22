@@ -1,7 +1,6 @@
 //! `sreg whoami`.
 
-use sreg_core::login::PublishScope;
-use sreg_core::models::{Grant, Kind, TokenOperation};
+use sreg_core::models::{Grant, Kind, TokenOperation, TokenScope};
 
 use crate::cli::GlobalArgs;
 use crate::context;
@@ -52,7 +51,7 @@ pub async fn run(global: &GlobalArgs, out: &Output) -> anyhow::Result<()> {
 }
 
 /// One line per package version a publish login token was approved for.
-fn versions(scopes: &[PublishScope]) -> String {
+fn versions(scopes: &[TokenScope]) -> String {
     scopes
         .iter()
         .map(|scope| format!("{} {} {}", scope.eco, scope.package, scope.version))

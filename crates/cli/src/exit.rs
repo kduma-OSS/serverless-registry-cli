@@ -33,6 +33,7 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
         Some(Error::ClientTooOld { min }) => {
             Some(format!("download sreg {min} or newer from {RELEASES_URL}"))
         }
+        Some(Error::UnsupportedEcosystem { .. }) => Some(upgrade_hint()),
         Some(Error::Api { status: 401, .. }) => Some(
             "the token is not valid or has expired; sign in again with `sreg login` or --login"
                 .into(),
@@ -52,6 +53,14 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Where to look for a release that knows an ecosystem this one does not.
+pub fn upgrade_hint() -> String {
+    format!(
+        "this is sreg {}; newer releases are at {RELEASES_URL}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 /// An extra line for a failed unyank, which an older registry does not know: it answers the
@@ -202,6 +211,14 @@ mod tests {
             message: "no".into(),
         });
         assert_eq!(hint_for(&other), None);
+    }
+
+    #[test]
+    fn an_unsupported_ecosystem_is_a_generic_failure_that_points_to_the_releases() {
+        let err = anyhow::Error::new(Error::UnsupportedEcosystem { eco: "oci".into() });
+        assert_eq!(code_for(&err), FAILURE);
+        assert!(err.to_string().contains("does not support the `oci`"));
+        assert!(hint_for(&err).unwrap().contains(RELEASES_URL));
     }
 
     #[test]
