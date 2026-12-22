@@ -834,3 +834,99 @@ async fn oci_publish_login_also_approves_the_version_a_tag_moves_from() {
         assert_eq!(approved_versions(&server).await, expected);
     }
 }
+
+#[cfg(feature = "oci")]
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_tag_and_untag_login_approve_the_versions_involved() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    for (args, readable, expected) in [
+        (
+            &["tag", "acme/api", "stable", "1.4.2"][..],
+            true,
+            &["acme/api@1.4.2", "acme/api@1.4.1"][..],
+        ),
+        (
+            &[
+                "tag",
+                "acme/api",
+                "stable",
+                "1.4.2",
+                "--digest",
+                &digest,
+                "--current",
+                "1.4.0",
+            ],
+            false,
+            &["acme/api@1.4.2", "acme/api@1.4.0"],
+        ),
+        (&["untag", "acme/api", "stable"], true, &["acme/api@1.4.1"]),
+        (
+            &["untag", "acme/api", "stable", "--current", "1.4.0"],
+            false,
+            &["acme/api@1.4.0"],
+        ),
+    ] {
+        let server = login_server("publish").await;
+        if readable {
+            mount_repository(&server).await;
+        }
+        let answer = json!({
+            "eco": "oci", "name": "acme/api", "tag": "stable", "version": "1.4.2",
+            "digest": digest, "deleted": true
+        });
+        Mock::given(path("/api/v1/packages/oci/acme%2Fapi/tags/stable"))
+            .and(header("authorization", format!("Bearer {ISSUED}").as_str()))
+            .respond_with(json(200, answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let command = [&["oci"], args, &["--login", "--no-browser"]].concat();
+        sreg(&server, &command).await.success();
+
+        assert_eq!(approved_versions(&server).await, expected, "{args:?}");
+    }
+
+    // Without a way to learn the digest or the current version nobody is asked to approve.
+    let server = MockServer::start().await;
+    for (args, expected) in [
+        (&["tag", "acme/api", "stable", "1.4.2"][..], "--digest"),
+        (&["untag", "acme/api", "stable"], "--current"),
+    ] {
+        let command = [&["oci"], args, &["--login", "--no-browser"]].concat();
+        sreg(&server, &command)
+            .await
+            .code(1)
+            .stderr(predicate::str::contains(expected));
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert!(bodies(&requests, "/api/v1/auth/sessions").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn login_takes_oci_versions() {
+    let server = login_server("publish").await;
+
+    let versions = ["oci:acme/team/api@1.4.2", "oci:acme/team/api@1.4.1"];
+    let args = [
+        "login",
+        "--no-browser",
+        "--publish",
+        versions[0],
+        "--publish",
+        versions[1],
+    ];
+    sreg(&server, &args).await.success();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({
+            "purpose": "publish",
+            "scopes": [
+                { "eco": "oci", "package": "acme/team/api", "version": "1.4.2" },
+                { "eco": "oci", "package": "acme/team/api", "version": "1.4.1" }
+            ]
+        })]
+    );
+}

@@ -450,3 +450,75 @@ async fn unyank_authenticates_with_a_github_token() {
     .await
     .success();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_versions_and_repositories_are_yanked_unyanked_and_deleted() {
+    let server = MockServer::start().await;
+    let route = "/api/v1/packages/oci/acme%2Fteam%2Fapi";
+    let version = |yanked: bool| {
+        json!({
+            "eco": "oci", "name": "acme/team/api", "version": "1.4.2",
+            "published": "2026-10-28T10:12:00Z", "yanked": yanked,
+            "files": [{ "name": "sha256-ab", "size": 2, "sha256": "ab", "role": "manifest" }],
+            "oci": {
+                "digest": "sha256:ab", "mediaType": "application/vnd.oci.image.index.v1+json",
+                "kind": "image", "tags": []
+            }
+        })
+    };
+    let deleted = json!({
+        "eco": "oci", "name": "acme/team/api", "version": "1.4.2", "deleted": true
+    });
+    let all = json!({ "eco": "oci", "name": "acme/team/api", "deletedVersions": ["1.4.2"] });
+    // The repository is busy at first; the same request is repeated.
+    Mock::given(method("DELETE"))
+        .and(path(route))
+        .respond_with(error(429, "rate_limited", "busy").insert_header("retry-after", "0"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    for (verb, suffix, body, args) in [
+        ("POST", "/1.4.2/yank", version(true), &["yank", "1.4.2"][..]),
+        (
+            "POST",
+            "/1.4.2/unyank",
+            version(false),
+            &["unyank", "1.4.2"],
+        ),
+        ("DELETE", "/1.4.2", deleted, &["delete", "1.4.2", "--yes"]),
+        ("DELETE", "", all, &["delete", "--all", "--yes"]),
+    ] {
+        Mock::given(method(verb))
+            .and(path(format!("{route}{suffix}")))
+            .respond_with(json(200, body.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let command = [&[args[0], "oci", "acme/team/api"], &args[1..], &["--json"]].concat();
+        let assert = sreg(&server, &command).await.success();
+        assert_eq!(stdout_json(&assert), body);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_without_its_state_points_to_the_reindex() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(
+            503,
+            "repository_unavailable",
+            "Its state is missing.",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["yank", "oci", "acme/api", "1.4.2"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains(
+            "hint: an administrator has to recover",
+        ));
+}

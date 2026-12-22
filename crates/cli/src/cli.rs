@@ -182,6 +182,18 @@ impl Command {
             Command::Oci {
                 command: OciCommand::Publish(_),
             } => "oci publish",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Tag(_),
+            } => "oci tag",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Untag(_),
+            } => "oci untag",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Gc(_),
+            } => "oci gc",
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
             Command::Unyank(_) => "unyank",
@@ -464,6 +476,15 @@ pub struct MavenPublishArgs {
 pub enum OciCommand {
     /// Publish an image from an OCI layout, byte for byte
     Publish(OciPublishArgs),
+
+    /// Point a manual tag at a published version
+    Tag(OciTagArgs),
+
+    /// Remove a manual tag
+    Untag(OciUntagArgs),
+
+    /// Scan a repository for unreferenced data and collect it (admin role)
+    Gc(OciGcArgs),
 }
 
 /// Publishes an image, or another OCI artifact, from an OCI layout without recompressing
@@ -518,6 +539,70 @@ pub struct OciPublishArgs {
 
     #[command(flatten)]
     pub oidc: OidcArgs,
+}
+
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciTagArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Manual tag, e.g. stable; it moves if it exists. latest, 1 and 1.4 are computed by
+    /// the registry and cannot be set
+    pub tag: String,
+
+    /// Published version to point the tag at
+    #[arg(id = "package_version", value_name = "VERSION")]
+    pub version: String,
+
+    /// Root digest the version must have, sha256:<hex> (default: looked up in the
+    /// registry, which needs a token that may list the repository)
+    #[arg(long, value_name = "DIGEST")]
+    pub digest: Option<String>,
+
+    #[command(flatten)]
+    pub holders: TagHolderArgs,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciUntagArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Manual tag to remove; the version it points at stays
+    pub tag: String,
+
+    #[command(flatten)]
+    pub holders: TagHolderArgs,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+/// Runs the full garbage-collection scan of one repository. The registry cleans up by
+/// itself; this finds what it has no record of, for example after a recovery.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciGcArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Report what a run would do and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    // No --login: a browser login never approves this operation (docs/api.md 2.6).
+    /// Authenticate with a GitHub Actions OIDC token instead of REGISTRY_TOKEN
+    #[arg(long)]
+    pub oidc: bool,
+
+    /// Project the OIDC token is issued for (requires --oidc)
+    #[arg(long, value_name = "PROJECT", requires = "oidc")]
+    pub oidc_project: Option<String>,
 }
 
 /// Moving a tag also needs the approval of the version it points at now.
