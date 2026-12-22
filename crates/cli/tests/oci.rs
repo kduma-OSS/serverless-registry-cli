@@ -5,83 +5,18 @@
 mod common;
 #[path = "../../eco-oci/tests/common/mod.rs"]
 mod layouts;
+mod oci_registry;
 
 use std::path::PathBuf;
 
 use common::{error, init_body, json, sreg, stdout_json};
 use layouts::{hex, image_manifest, TestLayout, LAYER, OCI_INDEX, OCI_MANIFEST};
+use oci_registry::{calls, commit_body, registry, uploaded, COMMIT, INIT};
 use predicates::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
-use wiremock::matchers::{body_json, method, path, path_regex};
+use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const INIT: &str = "/api/v1/publish/init";
-const COMMIT: &str = "/api/v1/publish/commit";
-const UPLOAD_ID: &str = "upload-oci-00001";
-
-/// A registry that has the blobs `present` (names) and accepts everything.
-async fn registry(present: &[String]) -> MockServer {
-    let server = MockServer::start().await;
-    let present = present.to_vec();
-    let uri = server.uri();
-    let init = move |request: &wiremock::Request| {
-        let body: Value = serde_json::from_slice(&request.body).unwrap();
-        let uploads: Vec<Value> = body["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|file| !present.iter().any(|name| file["name"] == **name))
-            .map(|file| {
-                let name = file["name"].as_str().unwrap();
-                json!({
-                    "name": name,
-                    "putUrl": format!("{uri}/bucket/{name}?X-Amz-Signature=secret-signature"),
-                    "headers": {
-                        "content-length": file["size"].to_string(), "x-amz-checksum-sha256": "x"
-                    }
-                })
-            })
-            .collect();
-        json(
-            200,
-            json!({
-                "uploadId": UPLOAD_ID, "expires": "2999-01-01T00:00:00Z",
-                "uploads": uploads, "present": present
-            }),
-        )
-    };
-    Mock::given(method("POST"))
-        .and(path(INIT))
-        .respond_with(init)
-        .with_priority(10)
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .and(path_regex("^/bucket/sha256-[0-9a-f]{64}$"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path(COMMIT))
-        .and(body_json(json!({ "uploadId": UPLOAD_ID })))
-        .respond_with(json(201, commit_body()))
-        .with_priority(10)
-        .mount(&server)
-        .await;
-    server
-}
-
-fn commit_body() -> Value {
-    json!({
-        "eco": "oci", "name": "acme/api", "version": "1.4.2",
-        "url": "https://packages.example.com/v2/acme/api/manifests/sha256:ab",
-        "files": [
-            { "name": "sha256-ab", "url": "https://packages.example.com/v2/acme/api/manifests/sha256:ab" },
-            { "name": "sha256-cd", "url": "https://packages.example.com/v2/acme/api/blobs/sha256:cd" }
-        ]
-    })
-}
 
 fn blob_of(descriptor: &Value) -> String {
     format!("sha256-{}", hex(descriptor))
@@ -93,28 +28,6 @@ fn single_arch() -> (TempDir, PathBuf, Value) {
     let dir = tempfile::tempdir().unwrap();
     let tar = layout.write_tar(dir.path());
     (dir, tar, root)
-}
-
-/// What was uploaded, by blob name.
-async fn uploaded(server: &MockServer) -> Vec<(String, Vec<u8>)> {
-    let mut uploads: Vec<_> = server
-        .received_requests()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|request| request.url.path().starts_with("/bucket/"))
-        .map(|request| {
-            let name = request.url.path()["/bucket/".len()..].to_owned();
-            (name, request.body)
-        })
-        .collect();
-    uploads.sort();
-    uploads
-}
-
-async fn calls(server: &MockServer, endpoint: &str) -> usize {
-    let requests = server.received_requests().await.unwrap();
-    requests.iter().filter(|r| r.url.path() == endpoint).count()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -434,7 +347,7 @@ async fn what_cannot_be_published_fails_before_the_registry_is_contacted() {
             &[source, "acme/api:1.0.0", "--image", "nope"],
             "no image `nope`",
         ),
-        (&[attached, "acme/api:1.0.0"], "not supported yet"),
+        (&[attached, "acme/api:1.0.0"], "without a version or tag"),
         (
             &[saved.to_str().unwrap(), "acme/api:1.0.0"],
             "--output type=oci",

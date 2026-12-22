@@ -489,7 +489,9 @@ pub enum OciCommand {
 
 /// Publishes an image, or another OCI artifact, from an OCI layout without recompressing
 /// anything: its digests stay the same. Layers the repository already has are not uploaded
-/// again.
+/// again. Artifacts in the layout that are attached to the image are published after it, each
+/// as a version of its own. An artifact attached to a published image can also be published
+/// alone, to the repository without a tag.
 #[cfg(feature = "oci")]
 #[derive(Args)]
 pub struct OciPublishArgs {
@@ -516,6 +518,17 @@ pub struct OciPublishArgs {
     /// Image to publish when the layout holds several: its reference name or its digest
     #[arg(long, value_name = "REF")]
     pub image: Option<String>,
+
+    /// Publish the image alone, without the signatures, SBOMs and other artifacts attached
+    /// to it
+    #[arg(long)]
+    pub no_referrers: bool,
+
+    /// Replace a published cosign signature, attestation or SBOM (sha256-<hex>.sig, .att or
+    /// .sbom) that differs: it is deleted first, which needs a token that may delete it, so
+    /// not one of --login
+    #[arg(long, conflicts_with_all = ["no_referrers", "login"])]
+    pub replace_signatures: bool,
 
     /// Files uploaded at the same time
     #[arg(
@@ -610,7 +623,8 @@ pub struct OciGcArgs {
 #[derive(Args)]
 pub struct TagHolderArgs {
     /// With --login: a version one of the tags points at now, to be approved as well
-    /// (repeatable; looked up when REGISTRY_TOKEN may read the repository)
+    /// (repeatable; looked up when REGISTRY_TOKEN may read the repository). For an attached
+    /// artifact published alone: the version of the image it belongs to
     #[arg(long = "current", value_name = "VERSION", requires = "login")]
     pub current: Vec<String>,
 }

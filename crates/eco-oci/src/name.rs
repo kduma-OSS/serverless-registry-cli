@@ -4,7 +4,7 @@
 
 use sreg_core::Error;
 
-use crate::referrer;
+use crate::referrer::{cosign_subject, is_reserved};
 
 /// Longest repository name.
 const MAX_REPOSITORY_LENGTH: usize = 214;
@@ -69,8 +69,10 @@ impl Target {
     /// Combines `<repo>[:<tag>]` with `--version` and `--tag`.
     ///
     /// A semver-like tag after the `:` is the version, the name of an automatic tag is
-    /// refused, and any other name is a manual tag. Without a version the image becomes an
-    /// untagged version, which needs at least one manual tag.
+    /// refused, and any other name is a manual tag; the name of a cosign artifact is a
+    /// version, too. Without a version the image becomes an untagged version. That neither a
+    /// version nor a tag is given is not an error here, because an artifact attached to an
+    /// image has neither ([`version_name`](crate::referrer::version_name)).
     pub fn resolve(
         reference: &Reference,
         version: Option<&str>,
@@ -79,7 +81,6 @@ impl Target {
         let mut version = version.map(str::to_owned);
         let mut names: Vec<&str> = Vec::new();
         if let Some(tag) = reference.tag.as_deref() {
-            referrer::check_name(tag)?;
             if is_automatic_tag(tag) {
                 return Err(invalid(format!(
                     "`{tag}` is an automatic tag: the registry computes it from the published \
@@ -88,7 +89,7 @@ impl Target {
                     reference.repository
                 )));
             }
-            if !is_semver_like(tag) {
+            if !is_semver_like(tag) && cosign_subject(tag).is_none() {
                 names.push(tag);
             } else if version.as_deref().is_some_and(|version| version != tag) {
                 return Err(invalid(format!(
@@ -115,12 +116,6 @@ impl Target {
             if !unique.iter().any(|known| known == tag) {
                 unique.push(tag.to_owned());
             }
-        }
-        if version.is_none() && unique.is_empty() {
-            return Err(invalid(format!(
-                "nothing names the image: publish to `{}:<version>`, or pass --version or --tag",
-                reference.repository
-            )));
         }
         Ok(Target {
             repository: reference.repository.clone(),
@@ -153,10 +148,16 @@ fn is_repository_segment(segment: &str) -> bool {
             .all(|gap| matches!(gap, "" | "." | "_") || gap.bytes().all(|b| b == b'-'))
 }
 
-/// Checks a name that is to be a version: tag syntax, and not reserved.
+/// Checks a name that is to be a version: tag syntax, and not reserved, except that a cosign
+/// artifact has the name cosign gave it.
 pub fn validate_version(version: &str) -> Result<(), Error> {
     check_syntax("version", version)?;
-    referrer::check_name(version)?;
+    if is_reserved(version) && cosign_subject(version).is_none() {
+        return Err(invalid(format!(
+            "`{version}` cannot be a version: the name is reserved for cosign artifacts, which are \
+             named sha256-<64 hex digits> with .sig, .att or .sbom"
+        )));
+    }
     if is_automatic_tag(version) {
         return Err(invalid(format!(
             "`{version}` cannot be a version: it is an automatic tag, which the registry \
@@ -175,8 +176,9 @@ pub fn validate_version(version: &str) -> Result<(), Error> {
 /// Checks a name that is to be a manual tag: tag syntax, not semver-like and not reserved.
 pub fn validate_tag(tag: &str) -> Result<(), Error> {
     check_syntax("tag", tag)?;
-    referrer::check_name(tag)?;
-    let reason = if is_automatic_tag(tag) {
+    let reason = if is_reserved(tag) {
+        "the name is reserved for cosign artifacts"
+    } else if is_automatic_tag(tag) {
         "the registry computes this tag from the published versions"
     } else if is_semver_like(tag) {
         "a name like this is a version, which never moves; publish it with --version"
@@ -296,6 +298,8 @@ mod tests {
             Option<&'a str>,
             &'a [&'a str],
         );
+        let signature = format!("sha256-{HEX}.sig");
+        let cosign_target = format!("acme/api:{signature}");
         let cases: &[Case] = &[
             ("acme/api:1.4.2", None, &[], Some("1.4.2"), &[]),
             ("acme/api:v1.4.2", None, &[], Some("v1.4.2"), &[]),
@@ -334,6 +338,9 @@ mod tests {
                 &["edge"],
             ),
             ("acme/api", None, &["edge"], None, &["edge"]),
+            ("acme/api", None, &[], None, &[]),
+            (&cosign_target, None, &[], Some(&signature), &[]),
+            ("acme/api", Some(&signature), &[], Some(&signature), &[]),
         ];
         for (target, version, tags, expected, expected_tags) in cases {
             let resolved = resolve(target, *version, tags).unwrap();
@@ -348,7 +355,7 @@ mod tests {
         let untagged = untagged_version(HEX);
         let signature = format!("sha256-{HEX}.sig");
         let by_digest = format!("acme/api@sha256:{HEX}");
-        let cosign_target = format!("acme/api:{signature}");
+        let fallback = format!("sha256-{HEX}");
         let cases: &[(&str, Option<&str>, &[&str], &str)] = &[
             ("acme/api:latest", None, &[], "--version <VERSION>"),
             ("acme/api:latest", Some("1.4.2"), &[], "automatic tag"),
@@ -356,7 +363,6 @@ mod tests {
             ("acme/api:1.4", None, &[], "--version <VERSION>"),
             ("acme/api:v1", None, &[], "--version <VERSION>"),
             ("acme/api:v1.4", None, &[], "--version <VERSION>"),
-            ("acme/api", None, &[], "nothing names the image"),
             ("acme/api:", None, &[], "is empty"),
             ("acme/api:1.4.2", Some("1.4.3"), &[], "different versions"),
             ("acme/api", Some("latest"), &[], "cannot be a version"),
@@ -385,14 +391,19 @@ mod tests {
                 &[],
                 "both the version and a tag",
             ),
-            ("acme/api", Some(&signature), &[], "not supported yet"),
+            ("acme/api", Some(&fallback), &[], "reserved for cosign"),
+            (
+                "acme/api",
+                Some("sha256-ab.sig"),
+                &[],
+                "reserved for cosign",
+            ),
             (
                 "acme/api",
                 Some("1.0.0"),
                 &[&signature],
-                "not supported yet",
+                "reserved for cosign",
             ),
-            (&cosign_target, None, &[], "not supported yet"),
             (&by_digest, None, &[], "without a digest"),
             ("Acme/api:1.0.0", None, &[], "invalid repository name"),
             (

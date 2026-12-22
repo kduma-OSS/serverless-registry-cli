@@ -20,11 +20,11 @@ pub const MAX_MANIFESTS: usize = 64;
 /// as base64, so none can be larger.
 pub const MAX_MANIFEST_BYTES: u64 = 3 * 1024 * 1024;
 
-const IMAGE_TYPES: [&str; 2] = [
+pub(crate) const IMAGE_TYPES: [&str; 2] = [
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
 ];
-const INDEX_TYPES: [&str; 2] = [
+pub(crate) const INDEX_TYPES: [&str; 2] = [
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
 ];
@@ -386,7 +386,13 @@ impl Graph {
         &self.manifests[0]
     }
 
-    /// The digest the root manifest names as its `subject`.
+    /// Whether a manifest of the graph has this digest.
+    pub fn contains(&self, digest: &str) -> bool {
+        self.manifests.iter().any(|m| m.digest == digest)
+    }
+
+    /// The digest the root manifest names as its `subject`. Only the root counts: a platform
+    /// manifest with one, such as an attestation of Buildx, is a part of its index.
     pub fn subject(&self) -> Option<&str> {
         self.root().subject.as_deref()
     }

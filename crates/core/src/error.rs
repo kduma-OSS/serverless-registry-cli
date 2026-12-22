@@ -118,6 +118,18 @@ pub enum Error {
         message: String,
     },
 
+    /// Another artifact may already be published under the name of a cosign artifact, which
+    /// cosign itself would replace.
+    #[error("`{version}` is already published in {name}, and {detail}")]
+    ArtifactExists {
+        /// Repository name.
+        name: String,
+        /// The cosign name, `sha256-<hex>.sig`, `.att` or `.sbom`.
+        version: String,
+        /// How the published one relates to the local one.
+        detail: String,
+    },
+
     /// A file being appended already exists in the published version
     /// (`409 file_exists`).
     #[error("a file with this name already exists in the published version: {message}")]

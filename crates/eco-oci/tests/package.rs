@@ -9,7 +9,7 @@ use common::*;
 use serde_json::{json, Value};
 use sreg_core::digest::sha256_file;
 use sreg_core::{Ecosystem, Error, Package, PackageOptions, Packager};
-use sreg_eco_oci::{root_digest, OciPackager};
+use sreg_eco_oci::{root_digest, OciImage, OciPackager};
 
 fn package(source: &Path, image: Option<&str>) -> Result<Package, Error> {
     OciPackager::new("acme/api")
@@ -201,7 +201,7 @@ fn manifests_the_registry_would_refuse_fail_with_the_reason() {
             Box::new(|_, m| {
                 m["subject"] = json!({ "mediaType": OCI_MANIFEST, "digest": digest, "size": 2 })
             }),
-            "not supported yet",
+            "without a version or tag",
         ),
         (
             Box::new(|layout, m| {
@@ -423,4 +423,200 @@ fn a_truncated_archive_is_refused() {
     // `oci-layout` is the last member: cut into it and everything after.
     file.set_len(length - 1024 - 700).unwrap();
     assert!(package(&path, None).is_err());
+}
+
+/// The image of a layout with its referrers, from a directory and from a tar.
+fn image(layout: &TestLayout, wanted: Option<&str>) -> Result<OciImage, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |path| {
+        OciPackager::new("acme/api")
+            .image(wanted.map(str::to_owned))
+            .package_image(&PackageOptions {
+                path,
+                version: Some("1.4.2".into()),
+                ..PackageOptions::default()
+            })
+            .map_err(|err| err.to_string())
+    };
+    let from_dir = read(layout.write_dir(&dir.path().join("layout")));
+    let from_tar = read(layout.write_tar(dir.path()));
+    let described = |image: &Result<OciImage, String>| {
+        image
+            .as_ref()
+            .map(|image| (attached(image), image.package.manifest.clone()))
+            .map_err(Clone::clone)
+    };
+    assert_eq!(described(&from_dir), described(&from_tar));
+    from_tar
+}
+
+/// Version, root digest and subject of every referrer.
+fn attached(image: &OciImage) -> Vec<(String, String, String)> {
+    image
+        .referrers
+        .iter()
+        .map(|referrer| {
+            assert_eq!(referrer.package.name, "acme/api");
+            assert!(referrer.package.manifest.get("tags").is_none());
+            (
+                referrer.package.version.clone(),
+                root_digest(&referrer.package).unwrap(),
+                referrer.subject.clone(),
+            )
+        })
+        .collect()
+}
+
+fn digest(descriptor: &Value) -> String {
+    descriptor["digest"].as_str().unwrap().to_owned()
+}
+
+fn expected(version: String, artifact: &Value, subject: &Value) -> (String, String, String) {
+    (version, digest(artifact), digest(subject))
+}
+
+#[test]
+fn referrers_are_found_for_every_manifest_of_the_image_and_for_each_other() {
+    let mut layout = TestLayout::new();
+    let root = layout.multi_arch();
+    let platform = layout.image("arm64", &["base", "arm64"]);
+    let sbom = layout.artifact("sbom", Some(&root));
+    let of_platform = layout.artifact("platform", Some(&platform));
+    let of_sbom = layout.artifact("signature of the sbom", Some(&sbom));
+    let other = layout.image("riscv64", &["other"]);
+    let of_other = layout.artifact("other", Some(&other));
+    // The signature of the SBOM comes first, and the platform manifest is listed, too.
+    for entry in [&of_sbom, &sbom, &of_platform, &platform, &of_other] {
+        layout.list(entry, None);
+    }
+    layout.list(&root, Some("1.4.2"));
+
+    let image = image(&layout, None).unwrap();
+    assert_eq!(root_digest(&image.package).unwrap(), digest(&root));
+    let untagged = |artifact: &Value| format!("untagged-sha256-{}", hex(artifact));
+    let mut found = attached(&image);
+    let position = |artifact: &Value| {
+        let digest = digest(artifact);
+        found.iter().position(|(_, root, _)| *root == digest)
+    };
+    assert!(position(&sbom).unwrap() < position(&of_sbom).unwrap());
+    let mut all = [
+        expected(untagged(&sbom), &sbom, &root),
+        expected(untagged(&of_platform), &of_platform, &platform),
+        expected(untagged(&of_sbom), &of_sbom, &sbom),
+    ];
+    found.sort();
+    all.sort();
+    assert_eq!(found, all);
+}
+
+#[test]
+fn cosign_names_make_an_artifact_a_referrer() {
+    let (mut layout, root) = TestLayout::single_arch();
+    let signature = layout.artifact("signature", None);
+    let attestation = layout.artifact("attestation", Some(&root));
+    let foreign = layout.artifact("foreign", None);
+    let sig = format!("sha256-{}.sig", hex(&root));
+    let att = format!("sha256-{}.att", hex(&root));
+    layout.list(&signature, Some(&sig));
+    // With a `subject` of its own it is still published once, under the name.
+    layout.list(&attestation, None);
+    layout.list(&attestation, Some(&format!("ghcr.io/acme/api:{att}")));
+    layout.list(&foreign, Some(&format!("sha256-{}.sig", "a".repeat(64))));
+
+    let found = attached(&image(&layout, None).unwrap());
+    assert_eq!(
+        found,
+        [
+            expected(sig, &signature, &root),
+            expected(att, &attestation, &root)
+        ]
+    );
+}
+
+#[test]
+fn referrers_are_found_through_the_index_of_the_fallback_tag() {
+    let (mut layout, root) = TestLayout::single_arch();
+    let sbom = layout.artifact("sbom", Some(&root));
+    let index = layout.manifest(OCI_INDEX, &index_manifest(vec![sbom.clone()]));
+    layout.list(&index, Some(&format!("sha256-{}", hex(&root))));
+
+    let found = attached(&image(&layout, None).unwrap());
+    let version = format!("untagged-sha256-{}", hex(&sbom));
+    assert_eq!(found, [expected(version, &sbom, &root)]);
+}
+
+#[test]
+fn attestations_inside_an_index_are_not_referrers() {
+    let mut layout = TestLayout::new();
+    let platform = layout.image("amd64", &["base"]);
+    let mut attestation = layout.artifact("provenance", Some(&platform));
+    attestation["platform"] = json!({ "os": "unknown", "architecture": "unknown" });
+    attestation["annotations"] = json!({
+        "vnd.docker.reference.type": "attestation-manifest",
+        "vnd.docker.reference.digest": platform["digest"]
+    });
+    let root = layout.manifest(OCI_INDEX, &index_manifest(vec![platform, attestation]));
+    layout.list(&root, None);
+
+    let image = image(&layout, None).unwrap();
+    assert_eq!(attached(&image), []);
+    assert_eq!(
+        image.package.manifest["manifests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn a_referrer_the_registry_would_refuse_fails_before_anything_is_published() {
+    let (mut layout, root) = TestLayout::single_arch();
+    let sbom = layout.artifact("sbom", Some(&root));
+    layout.list(&sbom, None);
+    let content = layout.blob("text/plain", b"sbom");
+    layout
+        .files
+        .remove(&format!("blobs/sha256/{}", hex(&content)));
+    let err = image(&layout, None).unwrap_err();
+    assert!(err.contains("--no-referrers"), "{err}");
+    assert!(err.contains("does not contain"), "{err}");
+
+    // An artifact named after the image it contains.
+    let (mut layout, root) = TestLayout::single_arch();
+    let index = layout.manifest(OCI_INDEX, &index_manifest(vec![root.clone()]));
+    layout.list(&index, Some(&format!("sha256-{}.sig", hex(&root))));
+    let err = image(&layout, None).unwrap_err();
+    assert!(err.contains("contains the image"), "{err}");
+}
+
+#[test]
+fn an_attached_artifact_can_be_published_alone() {
+    let mut layout = TestLayout::new();
+    let subject = json!({
+        "mediaType": OCI_MANIFEST, "digest": format!("sha256:{}", "a".repeat(64)), "size": 2
+    });
+    let sbom = layout.artifact("sbom", Some(&subject));
+    layout.list(&sbom, None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = layout.write_dir(dir.path());
+    let package = |version: Option<&str>, tags: &[&str]| {
+        OciPackager::new("acme/api")
+            .tags(tags.iter().map(|tag| (*tag).to_owned()).collect())
+            .package(&PackageOptions {
+                path: path.clone(),
+                version: version.map(str::to_owned),
+                ..PackageOptions::default()
+            })
+            .map(|package| package.version)
+            .map_err(|err| err.to_string())
+    };
+    let untagged = format!("untagged-sha256-{}", hex(&sbom));
+    assert_eq!(package(None, &[]).unwrap(), untagged);
+    let signature = format!("sha256-{}.sig", "a".repeat(64));
+    assert_eq!(package(Some(&signature), &[]).unwrap(), signature);
+    assert!(package(None, &["stable"]).unwrap_err().contains("attached"));
+    let other = format!("sha256-{}.sig", "b".repeat(64));
+    assert!(package(Some(&other), &[]).unwrap_err().contains("attached"));
 }

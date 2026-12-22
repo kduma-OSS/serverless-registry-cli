@@ -10,6 +10,8 @@ mod netrc;
 mod nuget_config;
 #[cfg(feature = "oci")]
 mod oci;
+#[cfg(feature = "oci")]
+mod oci_publish;
 #[cfg(any(
     feature = "composer",
     feature = "npm",
@@ -164,7 +166,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         }
         #[cfg(feature = "oci")]
         Command::Oci { command } => match command {
-            OciCommand::Publish(args) => oci::publish(global, &out, args).await,
+            OciCommand::Publish(args) => oci_publish::publish(global, &out, args).await,
             OciCommand::Tag(args) => oci::tag(global, &out, args).await,
             OciCommand::Untag(args) => oci::untag(global, &out, args).await,
             OciCommand::Gc(args) => oci::gc(global, &out, args).await,

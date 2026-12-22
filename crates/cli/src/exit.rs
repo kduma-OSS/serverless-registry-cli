@@ -46,6 +46,11 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
         Some(Error::VersionExists) => {
             Some("published versions are immutable; bump the version to publish again".into())
         }
+        Some(Error::ArtifactExists { name, version, .. }) => Some(format!(
+            "the published one has to be deleted first: --replace-signatures does it with a \
+             token that may delete, or run `sreg delete oci {name} {version}` and publish again; \
+             --skip-existing keeps the published one"
+        )),
         Some(Error::RetagRefused { .. }) => Some(
             "a tag moves only to the image at hand; publish a changed image as a new version"
                 .into(),
@@ -131,9 +136,12 @@ fn ambiguous_hint(version: Option<&str>, files: &[GenericCandidate]) -> String {
 /// Maps an error to the exit code the process should terminate with.
 pub fn code_for(err: &anyhow::Error) -> u8 {
     match core_error(err) {
-        Some(Error::VersionExists | Error::FileExists { .. } | Error::RetagRefused { .. }) => {
-            VERSION_EXISTS
-        }
+        Some(
+            Error::VersionExists
+            | Error::FileExists { .. }
+            | Error::RetagRefused { .. }
+            | Error::ArtifactExists { .. },
+        ) => VERSION_EXISTS,
         Some(Error::ClientTooOld { .. }) => CLIENT_TOO_OLD,
         _ => FAILURE,
     }

@@ -1,64 +1,18 @@
-//! `sreg oci`: images from OCI layouts and the manual tags of their repositories.
+//! `sreg oci`: the manual tags of repositories and their maintenance. Publishing is in
+//! `oci_publish`.
 
 use anyhow::{bail, Context};
-use sreg_core::login::{LoginPurpose, PublishScope};
+use sreg_core::login::PublishScope;
 use sreg_core::models::{PackageEntry, SetTagRequest, VersionEntry};
-use sreg_core::publish::{PublishOptions, Retag};
-use sreg_core::{Client, Ecosystem, Error, PackageOptions, Packager};
+use sreg_core::{Ecosystem, Error};
 use sreg_eco_oci::name::{
-    check_syntax, is_digest, untagged_digest, validate_repository, validate_tag, Reference, Target,
+    check_syntax, is_digest, untagged_digest, validate_repository, validate_tag,
 };
-use sreg_eco_oci::{root_digest, OciPackager};
 
-use crate::cli::{
-    GlobalArgs, OciGcArgs, OciPublishArgs, OciTagArgs, OciUntagArgs, OidcArgs, TagHolderArgs,
-};
-use crate::commands::publish::publish_scoped;
+use crate::cli::{GlobalArgs, OciGcArgs, OciTagArgs, OciUntagArgs, TagHolderArgs};
+use crate::commands::publish::client;
 use crate::context;
 use crate::output::Output;
-
-pub async fn publish(
-    global: &GlobalArgs,
-    out: &Output,
-    args: &OciPublishArgs,
-) -> anyhow::Result<()> {
-    let reference = Reference::parse(&args.target)?;
-    let target = Target::resolve(&reference, args.version.as_deref(), &args.tags)?;
-    let package = OciPackager::new(&target.repository)
-        .tags(target.tags.clone())
-        .image(args.image.clone())
-        .package(&PackageOptions {
-            path: args.source.clone(),
-            version: target.version.clone(),
-            ..PackageOptions::default()
-        })
-        .with_context(|| format!("failed to read the image in {}", args.source.display()))?;
-
-    let holders = if args.oidc.login {
-        tag_holders(global, &target.repository, &target.tags, &args.holders).await?
-    } else {
-        Vec::new()
-    };
-    let options = PublishOptions {
-        dry_run: args.dry_run,
-        parallel: Some(args.parallel.into()),
-        retag: Some(Retag {
-            digest: root_digest(&package)?,
-            tags: target.tags,
-        }),
-        ..PublishOptions::default()
-    };
-    publish_scoped(
-        global,
-        out,
-        &package,
-        options,
-        &args.oidc,
-        args.skip_existing,
-        &holders,
-    )
-    .await
-}
 
 pub async fn tag(global: &GlobalArgs, out: &Output, args: &OciTagArgs) -> anyhow::Result<()> {
     let (repo, version) = (&args.repo, &args.version);
@@ -181,19 +135,6 @@ pub async fn gc(global: &GlobalArgs, out: &Output, args: &OciGcArgs) -> anyhow::
     })
 }
 
-/// The client of a tag change; with `--login`, `scopes` are the versions to approve.
-async fn client(
-    global: &GlobalArgs,
-    oidc: &OidcArgs,
-    scopes: Vec<PublishScope>,
-) -> anyhow::Result<Client> {
-    if oidc.login {
-        context::client_with_login(global, &LoginPurpose::Publish { scopes }).await
-    } else {
-        context::client_with(global, oidc.oidc, oidc.project.as_deref()).await
-    }
-}
-
 /// The root digest of a version in the registry's view of the repository.
 fn digest_of(package: &PackageEntry, version: &str) -> anyhow::Result<String> {
     package
@@ -221,7 +162,7 @@ fn scope(repository: &str, version: &str) -> PublishScope {
 /// The versions `tags` point at now, which a login has to approve besides the new target:
 /// those named with `--current`, or else those the configured token can see. The token of
 /// the login itself cannot list the repository, and it exists only after the approval.
-async fn tag_holders(
+pub async fn tag_holders(
     global: &GlobalArgs,
     repository: &str,
     tags: &[String],
@@ -261,7 +202,7 @@ async fn tag_holders(
 
 /// The repository as the configured token sees it; `None` without a token, or when the
 /// token does not show the repository.
-async fn readable_repository(
+pub async fn readable_repository(
     global: &GlobalArgs,
     repository: &str,
 ) -> anyhow::Result<Option<PackageEntry>> {

@@ -98,6 +98,18 @@ impl TestLayout {
         self.manifest(OCI_INDEX, &index_manifest(children))
     }
 
+    /// Stores an artifact with one layer; with `subject` it is attached to that manifest.
+    pub fn artifact(&mut self, content: &str, subject: Option<&Value>) -> Value {
+        let config = self.blob("application/vnd.oci.empty.v1+json", b"{}");
+        let layer = self.blob("application/vnd.acme.sbom+json", content.as_bytes());
+        let mut value = image_manifest(config, vec![layer]);
+        value["artifactType"] = json!("application/vnd.acme.sbom+json");
+        if let Some(subject) = subject {
+            value["subject"] = subject.clone();
+        }
+        self.manifest(OCI_MANIFEST, &value)
+    }
+
     /// Lists an image in `index.json`, under a reference name if there is one.
     pub fn list(&mut self, descriptor: &Value, name: Option<&str>) {
         let mut entry = descriptor.clone();

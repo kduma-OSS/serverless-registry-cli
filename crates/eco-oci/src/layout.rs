@@ -5,7 +5,7 @@
 //! only the blobs of the chosen image are copied out, to file names made from their
 //! digests, so that no name in the archive ever becomes a path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +14,11 @@ use serde_json::Value;
 use sreg_core::digest::{copy_hashed, sha256_file};
 use sreg_core::{Error, Workdir};
 
-use crate::graph::{damaged, parse_layout_index, Blob, Descriptor};
+use crate::graph::{
+    damaged, parse_layout_index, Blob, Descriptor, Graph, IMAGE_TYPES, INDEX_TYPES,
+    MAX_MANIFEST_BYTES,
+};
+use crate::referrer::{cosign_subject, fallback_subject};
 
 const LAYOUT_FILE: &str = "oci-layout";
 const INDEX_FILE: &str = "index.json";
@@ -44,6 +48,24 @@ pub struct Layout {
     path: PathBuf,
     /// The members of a tar; `None` for a directory.
     members: Option<BTreeMap<String, Member>>,
+}
+
+/// An artifact of a layout that is attached to an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    /// Its manifest graph.
+    pub graph: Graph,
+    /// Digest of the manifest it is attached to.
+    pub subject: String,
+    /// The name of a legacy cosign artifact; `None` when the manifest has a `subject`.
+    pub cosign_name: Option<String>,
+}
+
+/// What a manifest refers to, read without checking it.
+#[derive(Debug, Default)]
+struct Links {
+    subject: Option<String>,
+    children: Vec<Descriptor>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -128,13 +150,126 @@ impl Layout {
         Ok(())
     }
 
-    /// Chooses an image: the one named `wanted` (a reference name or a digest), or the
-    /// only one of the layout.
-    pub fn select(&self, wanted: Option<&str>) -> Result<Descriptor, Error> {
+    /// The entries of `index.json`.
+    fn entries(&self) -> Result<Vec<Descriptor>, Error> {
         let index = self
             .read(INDEX_FILE, MAX_JSON_BYTES)?
             .ok_or_else(|| invalid(format!("the layout has no `{INDEX_FILE}`")))?;
-        let entries = parse_layout_index(&index)?;
+        parse_layout_index(&index)
+    }
+
+    /// The artifacts of the layout attached to `image` or to each other, every one after the
+    /// one it is attached to: manifests whose `subject` is a manifest of the image, and
+    /// entries with the name cosign gives the artifacts of such a manifest.
+    ///
+    /// They are searched among the entries of `index.json` and of the index that lists the
+    /// referrers of a digest under the tag `sha256-<hex>`. Platform manifests of the image
+    /// belong to it, whatever `subject` they have.
+    pub fn attached(&self, image: &Graph) -> Result<Vec<Attached>, Error> {
+        let mut candidates: Vec<(Descriptor, Option<String>)> = Vec::new();
+        for entry in self.entries()? {
+            let tags: Vec<&str> = tags(&entry).collect();
+            if let Some(name) = tags.iter().find(|tag| cosign_subject(tag).is_some()) {
+                candidates.push((entry.clone(), Some((*name).to_owned())));
+            } else if tags.iter().any(|tag| fallback_subject(tag).is_some()) {
+                let listed = self.links(&entry)?.children;
+                candidates.extend(listed.into_iter().map(|child| (child, None)));
+            } else {
+                candidates.push((entry, None));
+            }
+        }
+        // An artifact with both a cosign name and a `subject` is published once, by name.
+        candidates.sort_by_key(|(_, name)| name.is_none());
+
+        let mut open = Vec::new();
+        for (descriptor, name) in candidates {
+            let subject = self.links(&descriptor)?.subject;
+            let named = name.filter(|name| {
+                let own = cosign_subject(name);
+                subject.is_none() || subject == own
+            });
+            if let Some(subject) = named.as_deref().and_then(cosign_subject).or(subject) {
+                open.push((descriptor, named, subject));
+            }
+        }
+
+        let mut known: BTreeSet<String> =
+            image.manifests.iter().map(|m| m.digest.clone()).collect();
+        let mut names = BTreeSet::new();
+        let mut found = Vec::new();
+        // Every artifact can have some itself, such as the signature of an SBOM.
+        while let Some(i) = open
+            .iter()
+            .position(|(.., subject)| known.contains(subject))
+        {
+            let (descriptor, cosign_name, subject) = open.remove(i);
+            let new = match &cosign_name {
+                Some(name) => names.insert(name.clone()),
+                None => !known.contains(&descriptor.digest),
+            };
+            if !new {
+                continue;
+            }
+            let graph = Graph::walk(&descriptor, |descriptor| self.read_manifest(descriptor))
+                .map_err(|err| attached_error(&descriptor, &subject, err))?;
+            known.extend(graph.manifests.iter().map(|m| m.digest.clone()));
+            found.push(Attached {
+                graph,
+                subject,
+                cosign_name,
+            });
+        }
+        Ok(found)
+    }
+
+    /// What a manifest refers to; nothing when it is not in the layout or not readable as
+    /// one, which matters only once it is to be published.
+    fn links(&self, descriptor: &Descriptor) -> Result<Links, Error> {
+        let known = [IMAGE_TYPES, INDEX_TYPES].concat();
+        if !known.contains(&descriptor.media_type.as_str())
+            || descriptor.size > MAX_MANIFEST_BYTES
+            || self.size(&blob_name(descriptor))? != Some(descriptor.size)
+        {
+            return Ok(Links::default());
+        }
+        let bytes = self.read_manifest(descriptor)?;
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        Ok(Links {
+            subject: value["subject"]["digest"].as_str().map(str::to_owned),
+            children: value["manifests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|child| Descriptor::parse(child, "manifests").ok())
+                .collect(),
+        })
+    }
+
+    /// The entries that are images of their own: not the artifacts attached to others, and
+    /// not the platform manifests of an index that is an entry, too.
+    fn images<'a>(&self, entries: &[&'a Descriptor]) -> Result<Vec<&'a Descriptor>, Error> {
+        let mut parts = BTreeSet::new();
+        let mut images = Vec::new();
+        for entry in entries {
+            let Links { subject, children } = self.links(entry)?;
+            let named = |tag| {
+                cosign_subject(tag)
+                    .or_else(|| fallback_subject(tag))
+                    .is_some()
+            };
+            if subject.is_none() && !tags(entry).any(named) {
+                images.push(*entry);
+                parts.extend(children.into_iter().map(|child| child.digest));
+            }
+        }
+        images.retain(|entry| !parts.contains(&entry.digest));
+        Ok(images)
+    }
+
+    /// Chooses an image: the one named `wanted` (a reference name or a digest), or the
+    /// only one of the layout, not counting what is attached to it.
+    pub fn select(&self, wanted: Option<&str>) -> Result<Descriptor, Error> {
+        let entries = self.entries()?;
         let matches = |entry: &&Descriptor| match wanted {
             None => true,
             Some(wanted) => entry.digest == wanted || names(entry).any(|name| name == wanted),
@@ -144,6 +279,12 @@ impl Layout {
             // An image with several tags is listed once for each of them.
             if !found.iter().any(|known| known.digest == entry.digest) {
                 found.push(entry);
+            }
+        }
+        if wanted.is_none() && found.len() > 1 {
+            let images = self.images(&found)?;
+            if !images.is_empty() {
+                found = images;
             }
         }
         match (found.as_slice(), wanted) {
@@ -281,6 +422,23 @@ fn names(entry: &Descriptor) -> impl Iterator<Item = &str> {
     [REF_NAME, IMAGE_NAME]
         .into_iter()
         .filter_map(|key| entry.annotations.get(key).map(String::as_str))
+}
+
+/// The tags in the names of an entry, which may be complete references.
+fn tags(entry: &Descriptor) -> impl Iterator<Item = &str> {
+    names(entry).map(|name| name.rsplit_once(':').map_or(name, |(_, tag)| tag))
+}
+
+/// The error for an attached artifact that cannot be published.
+pub(crate) fn attached_error(descriptor: &Descriptor, subject: &str, err: Error) -> Error {
+    match err {
+        Error::InvalidInput(message) => invalid(format!(
+            "the artifact {} attached to {subject} cannot be published: {message}; pass \
+             --no-referrers to publish the image alone",
+            descriptor.digest
+        )),
+        other => other,
+    }
 }
 
 /// The images of a layout, one per line.

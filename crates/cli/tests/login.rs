@@ -835,6 +835,42 @@ async fn oci_publish_login_also_approves_the_version_a_tag_moves_from() {
     }
 }
 
+/// The approval of the image covers what is attached to it.
+#[cfg(feature = "oci")]
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_publish_login_asks_for_the_image_and_not_for_its_referrers() {
+    let (mut layout, root) = layouts::TestLayout::single_arch();
+    let sbom = layout.artifact("sbom", Some(&root));
+    layout.list(&sbom, None);
+    let dir = tempfile::tempdir().unwrap();
+    let image = layout.write_tar(dir.path());
+    layout.entries.remove(0);
+    let alone = layout.write_dir(&dir.path().join("alone"));
+    let login = ["--dry-run", "--login", "--no-browser"];
+    for (args, expected) in [
+        (
+            &[image.to_str().unwrap(), "acme/api:1.5.0"][..],
+            "acme/api@1.5.0",
+        ),
+        (
+            &[alone.to_str().unwrap(), "acme/api", "--current", "1.4.0"],
+            "acme/api@1.4.0",
+        ),
+    ] {
+        let server = login_server("publish").await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/publish/init"))
+            .respond_with(common::init_responder(&server, "upload-login-0001"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        sreg(&server, &[&["oci", "publish"], args, &login].concat())
+            .await
+            .success();
+        assert_eq!(approved_versions(&server).await, [expected]);
+    }
+}
+
 #[cfg(feature = "oci")]
 #[tokio::test(flavor = "multi_thread")]
 async fn oci_tag_and_untag_login_approve_the_versions_involved() {

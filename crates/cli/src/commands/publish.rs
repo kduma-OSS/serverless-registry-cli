@@ -4,7 +4,7 @@ use serde::Serialize;
 use sreg_core::login::{LoginPurpose, PublishScope};
 use sreg_core::models::PublishCommitResponse;
 use sreg_core::publish::{publish_with, PublishEvent, PublishOptions, PublishOutcome};
-use sreg_core::{Ecosystem, Error, Package};
+use sreg_core::{Client, Ecosystem, Error, Package};
 #[cfg(any(
     feature = "composer",
     feature = "npm",
@@ -135,7 +135,12 @@ pub async fn run_archive(
     .await
 }
 
-/// [`publish_scoped`] for a package whose version is all there is to approve.
+/// Publishes an already built `package`.
+///
+/// The token is resolved only now, after packaging, so that a short-lived OIDC token
+/// is as fresh as possible when the upload starts. With `skip_existing`, a version (or,
+/// when appending, a file) that is already published is reported as skipped and the
+/// command succeeds instead of exiting with code 2.
 #[cfg(any(
     feature = "composer",
     feature = "npm",
@@ -153,42 +158,42 @@ pub async fn publish_package(
     oidc: &OidcArgs,
     skip_existing: bool,
 ) -> anyhow::Result<()> {
-    publish_scoped(global, out, package, options, oidc, skip_existing, &[]).await
+    let client = client(global, oidc, vec![scope_of(package)]).await?;
+    let report = publish(&client, out, package, options, skip_existing).await?;
+    out.emit(&report, || report.print())
 }
 
-/// Publishes an already built `package`.
-///
-/// `more_scopes` are versions a `--login` asks to approve besides the published one.
-/// The token is resolved only now, after packaging, so that a short-lived OIDC token
-/// is as fresh as possible when the upload starts. With `skip_existing`, a version (or,
-/// when appending, a file) that is already published is reported as skipped and the
-/// command succeeds instead of exiting with code 2.
-pub async fn publish_scoped(
+/// The scope a login needs to publish `package`.
+pub fn scope_of(package: &Package) -> PublishScope {
+    PublishScope {
+        eco: package.eco,
+        package: package.name.clone(),
+        version: package.version.clone(),
+    }
+}
+
+/// The client of a publish or tag change; with `--login`, `scopes` are the versions to
+/// approve.
+pub async fn client(
     global: &GlobalArgs,
+    oidc: &OidcArgs,
+    scopes: Vec<PublishScope>,
+) -> anyhow::Result<Client> {
+    if oidc.login {
+        context::client_with_login(global, &LoginPurpose::Publish { scopes }).await
+    } else {
+        context::client_with(global, oidc.oidc, oidc.project.as_deref()).await
+    }
+}
+
+/// Publishes `package` and returns what to report; prints only progress.
+pub async fn publish(
+    client: &Client,
     out: &Output,
     package: &Package,
     options: PublishOptions,
-    oidc: &OidcArgs,
     skip_existing: bool,
-    more_scopes: &[PublishScope],
-) -> anyhow::Result<()> {
-    let client = if oidc.login {
-        let scope = PublishScope {
-            eco: package.eco,
-            package: package.name.clone(),
-            version: package.version.clone(),
-        };
-        let mut scopes = vec![scope];
-        for scope in more_scopes {
-            if !scopes.contains(scope) {
-                scopes.push(scope.clone());
-            }
-        }
-        let purpose = LoginPurpose::Publish { scopes };
-        context::client_with_login(global, &purpose).await?
-    } else {
-        context::client_with(global, oidc.oidc, oidc.project.as_deref()).await?
-    };
+) -> anyhow::Result<Report> {
     // An image can be large and is mostly made of parts the registry has, so say what is
     // happening. Progress goes to stderr, like the notes.
     let show_progress = package.eco == Ecosystem::Oci && !out.is_json();
@@ -197,22 +202,11 @@ pub async fn publish_scoped(
             eprintln!("{}", describe_event(event));
         }
     };
-    let outcome = match publish_with(&client, package, options, &mut progress).await {
+    let outcome = match publish_with(client, package, options, &mut progress).await {
         Ok(outcome) => outcome,
         Err(err @ (Error::VersionExists | Error::FileExists { .. })) if skip_existing => {
             tracing::debug!(error = %err, "already published; skipping");
-            let report = SkippedReport {
-                skipped: true,
-                eco: package.eco,
-                name: package.name.clone(),
-                version: package.version.clone(),
-            };
-            return out.emit(&report, || {
-                println!(
-                    "{} {} {}: version already published, skipping",
-                    report.eco, report.name, report.version
-                )
-            });
+            return Ok(Report::skipped(package));
         }
         Err(err) => {
             return Err(anyhow::Error::new(err).context(format!(
@@ -222,39 +216,67 @@ pub async fn publish_scoped(
         }
     };
 
-    match outcome {
+    Ok(match outcome {
         PublishOutcome::DryRun { init } => {
             let mut report = DryRunReport::new(package, init.upload_id, init.expires);
             report.present = init.present;
-            out.emit(&report, || print_dry_run(&report))
+            Report::DryRun(report)
         }
-        PublishOutcome::Published { response } => {
-            out.emit(&response, || print_published(&response))
-        }
-        PublishOutcome::Retagged { tags } => {
-            let report = RetaggedReport {
-                retagged: true,
-                eco: package.eco,
-                name: package.name.clone(),
-                version: package.version.clone(),
-                tags: tags.into_iter().map(|tag| tag.tag).collect(),
-            };
-            out.emit(&report, || {
-                println!(
-                    "{} {} {}: the same image is already published; tagged {}",
-                    report.eco,
-                    report.name,
-                    report.version,
-                    report.tags.join(", ")
-                )
-            })
+        PublishOutcome::Published { response } => Report::Published(response),
+        PublishOutcome::Retagged { tags } => Report::Retagged(RetaggedReport {
+            retagged: true,
+            eco: package.eco,
+            name: package.name.clone(),
+            version: package.version.clone(),
+            tags: tags.into_iter().map(|tag| tag.tag).collect(),
+        }),
+    })
+}
+
+/// The result of a publish; `--json` prints the variant's own document.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Report {
+    DryRun(DryRunReport),
+    Published(PublishCommitResponse),
+    Retagged(RetaggedReport),
+    Skipped(SkippedReport),
+}
+
+impl Report {
+    /// `package` is already published.
+    pub fn skipped(package: &Package) -> Self {
+        Report::Skipped(SkippedReport {
+            skipped: true,
+            eco: package.eco,
+            name: package.name.clone(),
+            version: package.version.clone(),
+        })
+    }
+
+    /// Prints the result as text.
+    pub fn print(&self) {
+        match self {
+            Report::DryRun(report) => print_dry_run(report),
+            Report::Published(response) => print_published(response),
+            Report::Retagged(report) => println!(
+                "{} {} {}: the same image is already published; tagged {}",
+                report.eco,
+                report.name,
+                report.version,
+                report.tags.join(", ")
+            ),
+            Report::Skipped(report) => println!(
+                "{} {} {}: version already published, skipping",
+                report.eco, report.name, report.version
+            ),
         }
     }
 }
 
 /// `--skip-existing --json` output when the version is already published.
 #[derive(Serialize)]
-struct SkippedReport {
+pub struct SkippedReport {
     skipped: bool,
     eco: Ecosystem,
     name: String,
@@ -264,7 +286,7 @@ struct SkippedReport {
 /// `--json` output when the version is already published with the same image and only the
 /// manual tags were set.
 #[derive(Serialize)]
-struct RetaggedReport {
+pub struct RetaggedReport {
     retagged: bool,
     eco: Ecosystem,
     name: String,
@@ -275,7 +297,7 @@ struct RetaggedReport {
 /// `--dry-run --json` output. The presigned URLs are deliberately left out.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DryRunReport {
+pub struct DryRunReport {
     dry_run: bool,
     eco: Ecosystem,
     name: String,
