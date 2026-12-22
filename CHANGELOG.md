@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Documentation: `docs/spec.md` and `docs/api.md` synced with the registry (the publication
+  time each ecosystem reports for client-side cooldowns, data schema version 6, and package
+  groups on public registries and per credential, `group_display`).
+
 ## [0.6.1] - 2026-12-17
 
 ### Added
