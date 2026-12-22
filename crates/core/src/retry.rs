@@ -55,6 +55,8 @@ impl RetryPolicy {
 pub fn is_retryable(err: &Error) -> bool {
     match err {
         Error::Http(err) => !err.is_builder() && !err.is_decode(),
+        // Not a passing failure: an administrator has to recover the repository.
+        Error::Api { code, .. } if code == "repository_unavailable" => false,
         Error::Api { status, .. } => *status >= 500,
         _ => false,
     }

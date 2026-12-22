@@ -311,23 +311,23 @@ async fn whoami_shows_what_belongs_to_an_ecosystem_this_version_does_not_know() 
     let server = MockServer::start().await;
     let grants = json!([
         { "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true },
-        { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": false, "dependency": true }
+        { "eco": "deb", "package": "acme/*", "versions": "*", "transitive": false, "dependency": true }
     ]);
     let body = json!({
         "project": "ci", "kind": "read", "grants": grants,
         "roles": ["read", "publish"],
         "access": {
             "read": grants,
-            "publish": [{ "eco": "oci", "package": "acme/app", "versions": "*", "transitive": true }]
+            "publish": [{ "eco": "deb", "package": "acme/app", "versions": "*", "transitive": true }]
         },
         "scopes": [
-            { "eco": "oci", "package": "acme/app", "version": "1.4.0" },
+            { "eco": "deb", "package": "acme/app", "version": "1.4.0" },
             { "eco": "composer", "package": "acme/sdk", "version": "1.4.0" }
         ],
         "ops": [
-            { "op": "yank", "eco": "oci", "package": "acme/app", "version": "1.4.0" },
-            { "op": "unyank", "eco": "oci", "package": "acme/app", "version": "1.3.0" },
-            { "op": "delete", "eco": "oci", "package": "acme/old" },
+            { "op": "yank", "eco": "deb", "package": "acme/app", "version": "1.4.0" },
+            { "op": "unyank", "eco": "deb", "package": "acme/app", "version": "1.3.0" },
+            { "op": "delete", "eco": "deb", "package": "acme/old" },
             { "op": "delete", "eco": "cargo", "package": "acme-core" }
         ]
     });
@@ -342,14 +342,14 @@ async fn whoami_shows_what_belongs_to_an_ecosystem_this_version_does_not_know() 
         .success()
         .stdout(predicate::str::contains("Roles:   read, publish"))
         .stdout(predicate::str::contains("npm  @acme/sdk  ^2.0      yes"))
-        .stdout(predicate::str::contains("oci  acme/*     *         no"))
-        .stdout(predicate::str::contains("oci  acme/app  *\n"))
-        .stdout(predicate::str::contains("oci acme/app 1.4.0"))
+        .stdout(predicate::str::contains("deb  acme/*     *         no"))
+        .stdout(predicate::str::contains("deb  acme/app  *\n"))
+        .stdout(predicate::str::contains("deb acme/app 1.4.0"))
         .stdout(predicate::str::contains("composer acme/sdk 1.4.0"))
-        .stdout(predicate::str::contains("yank oci acme/app 1.4.0"))
-        .stdout(predicate::str::contains("unyank oci acme/app 1.3.0"))
+        .stdout(predicate::str::contains("yank deb acme/app 1.4.0"))
+        .stdout(predicate::str::contains("unyank deb acme/app 1.3.0"))
         .stdout(predicate::str::contains(
-            "delete oci acme/old (the whole package, every version)",
+            "delete deb acme/old (the whole package, every version)",
         ))
         .stdout(predicate::str::contains(
             "delete cargo acme-core (the whole package, every version)",

@@ -222,6 +222,9 @@ impl Target {
                      (or no token at all for public packages)"
                 )
             }
+            Ecosystem::Oci => {
+                bail!("container tools keep their own credentials; use `docker login`")
+            }
             Ecosystem::Swift => Target::Swift {
                 registry: format!("{}/swift", sreg_core::token::audience(registry)),
                 // netrc entries name the host only; the port is not part of the match.

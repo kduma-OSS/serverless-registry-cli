@@ -57,7 +57,8 @@ pub struct Grant {
     /// build does not know; they are kept as sent, so a list read from the registry can be
     /// shown and sent back unchanged.
     pub eco: AnyEcosystem,
-    /// Exact package name, a trailing `*` pattern or a Maven subgroup pattern (`com.acme.*:*`).
+    /// Exact package name, a trailing `*` pattern, a Maven subgroup pattern
+    /// (`com.acme.*:*`) or an OCI subtree pattern (`acme/**`).
     pub package: String,
     /// Version expression in the grant syntax shared by all ecosystems (clauses joined by
     /// `||`, wildcards such as `1.*` or `2.0.0-beta.*`, `@pre`, ranges such as
@@ -145,9 +146,15 @@ impl Grant {
         if package.chars().any(char::is_whitespace) {
             return Err(invalid("the package must not contain whitespace"));
         }
-        if package
-            .find('*')
-            .is_some_and(|pos| pos != package.len() - 1)
+        // `acme/**` covers every repository below `acme/`, at any depth (oci only).
+        let subtree = eco == Ecosystem::Oci
+            && package
+                .strip_suffix("/**")
+                .is_some_and(|prefix| !prefix.is_empty() && !prefix.contains('*'));
+        if !subtree
+            && package
+                .find('*')
+                .is_some_and(|pos| pos != package.len() - 1)
         {
             return Err(invalid("`*` may only be the last character of the package"));
         }
@@ -432,8 +439,12 @@ pub struct PublishInitResponse {
     pub upload_id: String,
     /// When the presigned URLs stop working (RFC 3339).
     pub expires: String,
-    /// One entry per declared file.
+    /// One entry per declared file that has to be uploaded.
     pub uploads: Vec<FileUpload>,
+    /// Names of the declared files that need no upload, because the registry already has
+    /// them (`oci` only, always sent there; `None` for the other ecosystems).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<Vec<String>>,
 }
 
 impl PublishInitResponse {
@@ -506,8 +517,27 @@ pub struct VersionEntry {
     pub published: String,
     /// Whether the version is yanked.
     pub yanked: bool,
-    /// Files of the version.
+    /// Files of the version; for `oci` only the root manifest, except in the yank and
+    /// unyank answers.
     pub files: Vec<FileEntry>,
+    /// What only a version of an `oci` repository has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oci: Option<OciVersion>,
+}
+
+/// The image behind a version of an `oci` repository (`OciVersion`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OciVersion {
+    /// Digest of the root manifest, `sha256:<hex>`.
+    pub digest: String,
+    /// Media type of the root manifest.
+    pub media_type: String,
+    /// `image`, `untagged` or `referrer`; a newer registry may add others.
+    pub kind: String,
+    /// The automatic and manual tags that resolve to the version for this credential.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A package with its versions.
@@ -588,6 +618,88 @@ pub struct ReindexResponse {
     pub name: String,
     /// Number of version manifests the index was built from.
     pub manifests: u64,
+    /// `oci` only: versions that could not be indexed, because their manifest is missing
+    /// or damaged; they can only be deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damaged: Option<Vec<String>>,
+    /// `oci` only: `true` when the lost state of the repository was rebuilt, which loses
+    /// its yanks and manual tags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered: Option<bool>,
+    /// `oci` only: what a recovery means, in the registry's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// `oci` only: where the next step continues; `None` when the reindex is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `PUT /api/v1/packages/oci/<name>/tags/<tag>` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTagRequest {
+    /// The version the tag points at from now on.
+    pub version: String,
+    /// The root digest of that version; the tag is set only when it is the stored one.
+    pub digest: String,
+}
+
+/// `PUT /api/v1/packages/oci/<name>/tags/<tag>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTagResponse {
+    /// Always `oci`.
+    pub eco: AnyEcosystem,
+    /// Repository name.
+    pub name: String,
+    /// The manual tag.
+    pub tag: String,
+    /// The version it points at.
+    pub version: String,
+    /// The root digest of the version.
+    pub digest: String,
+}
+
+/// `DELETE /api/v1/packages/oci/<name>/tags/<tag>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteTagResponse {
+    /// Always `oci`.
+    pub eco: AnyEcosystem,
+    /// Repository name.
+    pub name: String,
+    /// The removed tag.
+    pub tag: String,
+    /// Always `true`.
+    pub deleted: bool,
+}
+
+/// `POST /api/v1/packages/oci/<name>/gc` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcRequest {
+    /// Report what a run would do and change nothing.
+    pub dry_run: bool,
+    /// Where the previous step stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `POST /api/v1/packages/oci/<name>/gc`: one step, or the sum of all steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcResponse {
+    /// Always `oci`.
+    pub eco: AnyEcosystem,
+    /// Repository name.
+    pub name: String,
+    /// Whether nothing was changed.
+    pub dry_run: bool,
+    /// Manifests, blobs and index entries looked at.
+    pub scanned: u64,
+    /// Unreferenced objects recorded for collection (a dry run: that would be).
+    pub candidates: u64,
+    /// Objects deleted (a dry run: that could be deleted now).
+    pub deleted: u64,
+    /// Where the next step continues; `None` when the scan is finished.
+    pub cursor: Option<String>,
 }
 
 /// A file in the generic feed.
@@ -1979,7 +2091,7 @@ mod tests {
 
     #[test]
     fn grant_shorthand_refuses_an_ecosystem_this_build_does_not_know() {
-        for (value, eco) in [("oci:acme/app:*", "oci"), ("NPM:@acme/sdk", "NPM")] {
+        for (value, eco) in [("deb:acme/app:*", "deb"), ("NPM:@acme/sdk", "NPM")] {
             let err = Grant::parse_shorthand(value).unwrap_err();
             assert!(
                 matches!(&err, Error::UnsupportedEcosystem { eco: name } if name == eco),
@@ -1993,14 +2105,61 @@ mod tests {
     }
 
     #[test]
+    fn grant_shorthand_reads_oci_repositories_and_subtrees() {
+        for (value, package, versions) in [
+            ("oci:acme/api", "acme/api", "*"),
+            ("oci:acme/*:1.*", "acme/*", "1.*"),
+            ("oci:acme/**:1.* || =main", "acme/**", "1.* || =main"),
+        ] {
+            let grant = Grant::parse_shorthand(value).unwrap();
+            assert_eq!(grant.eco, Ecosystem::Oci);
+            assert_eq!(
+                (grant.package.as_str(), grant.versions.as_str()),
+                (package, versions)
+            );
+        }
+        for value in [
+            "oci:**",
+            "oci:/**",
+            "oci:a*/**",
+            "oci:acme/***",
+            "npm:acme/**",
+        ] {
+            assert!(Grant::parse_shorthand(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn oci_versions_and_steps_keep_every_field() {
+        let version = json!({
+            "version": "1.4.2", "published": "2026-10-28T10:12:00Z", "yanked": false,
+            "files": [],
+            "oci": {
+                "digest": "sha256:ab", "mediaType": "application/vnd.oci.image.index.v1+json",
+                "kind": "image", "tags": ["1", "stable"]
+            }
+        });
+        let parsed: VersionEntry = serde_json::from_value(version.clone()).unwrap();
+        assert_eq!(parsed.oci.as_ref().unwrap().tags, ["1", "stable"]);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), version);
+
+        let gc = json!({
+            "eco": "oci", "name": "acme/api", "dryRun": true, "scanned": 5, "candidates": 1,
+            "deleted": 0, "cursor": null
+        });
+        let parsed: GcResponse = serde_json::from_value(gc.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), gc);
+    }
+
+    #[test]
     fn a_grant_of_an_unknown_ecosystem_is_kept_as_sent() {
         let body = json!({
-            "eco": "oci", "package": "acme/*", "versions": "*", "transitive": false
+            "eco": "deb", "package": "acme/*", "versions": "*", "transitive": false
         });
         let grant: Grant = serde_json::from_value(body.clone()).unwrap();
-        assert_eq!(grant.eco.as_str(), "oci");
+        assert_eq!(grant.eco.as_str(), "deb");
         assert_eq!(grant.eco.known(), None);
-        assert_eq!(grant.to_string(), "oci:acme/*:*:false");
+        assert_eq!(grant.to_string(), "deb:acme/*:*:false");
         assert_eq!(serde_json::to_value(&grant).unwrap(), body);
     }
 
@@ -2008,7 +2167,7 @@ mod tests {
     fn whoami_keeps_unknown_ecosystems_everywhere() {
         let grants = json!([
             { "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true },
-            { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": true }
+            { "eco": "deb", "package": "acme/*", "versions": "*", "transitive": true }
         ]);
         let body = json!({
             "project": "ci", "kind": "read", "grants": grants,
@@ -2017,23 +2176,23 @@ mod tests {
                 "read": grants, "publish": grants, "yank": grants, "delete": grants
             },
             "scopes": [
-                { "eco": "oci", "package": "acme/app", "version": "1.4.0" },
+                { "eco": "deb", "package": "acme/app", "version": "1.4.0" },
                 { "eco": "composer", "package": "acme/sdk", "version": "1.4.0" }
             ],
             "ops": [
-                { "op": "yank", "eco": "oci", "package": "acme/app", "version": "1.4.0" },
+                { "op": "yank", "eco": "deb", "package": "acme/app", "version": "1.4.0" },
                 { "op": "delete", "eco": "cargo", "package": "acme-core" }
             ]
         });
         let whoami: Whoami = serde_json::from_value(body.clone()).unwrap();
         assert_eq!(whoami.grants[0].eco, Ecosystem::Npm);
-        assert_eq!(whoami.grants[1].eco.as_str(), "oci");
+        assert_eq!(whoami.grants[1].eco.as_str(), "deb");
         for (_, grants) in whoami.role_grants() {
-            assert_eq!(grants[1].eco.as_str(), "oci");
+            assert_eq!(grants[1].eco.as_str(), "deb");
         }
-        assert_eq!(whoami.scopes[0].eco.as_str(), "oci");
+        assert_eq!(whoami.scopes[0].eco.as_str(), "deb");
         assert_eq!(whoami.scopes[1].eco, Ecosystem::Composer);
-        assert_eq!(whoami.ops[0].eco.as_str(), "oci");
+        assert_eq!(whoami.ops[0].eco.as_str(), "deb");
         assert_eq!(serde_json::to_value(&whoami).unwrap(), body);
     }
 
@@ -2041,14 +2200,14 @@ mod tests {
     fn package_lists_keep_packages_of_unknown_ecosystems() {
         let body = json!({ "packages": [
             { "eco": "composer", "name": "acme/sdk", "versions": [] },
-            { "eco": "oci", "name": "acme/app", "versions": [{
+            { "eco": "deb", "name": "acme/app", "versions": [{
                 "version": "1.0.0", "published": "2026-10-28T10:12:00Z", "yanked": false,
                 "files": [{ "name": "manifest.json", "size": 2, "sha256": "ab" }]
             }] }
         ] });
         let list: PackageList = serde_json::from_value(body.clone()).unwrap();
         assert_eq!(list.packages[0].eco, Ecosystem::Composer);
-        assert_eq!(list.packages[1].eco.to_string(), "oci");
+        assert_eq!(list.packages[1].eco.to_string(), "deb");
         assert_eq!(list.packages[1].versions[0].version, "1.0.0");
         assert_eq!(serde_json::to_value(&list).unwrap(), body);
     }
@@ -2056,7 +2215,7 @@ mod tests {
     #[test]
     fn credentials_keep_grants_of_unknown_ecosystems() {
         let grants = json!([
-            { "eco": "oci", "package": "acme/*", "versions": "*", "transitive": true },
+            { "eco": "deb", "package": "acme/*", "versions": "*", "transitive": true },
             { "eco": "maven", "package": "org.acme:*", "versions": "*", "transitive": true }
         ]);
         let body = json!({ "credentials": [{
@@ -2068,7 +2227,7 @@ mod tests {
         }] });
         let list: CredentialList = serde_json::from_value(body.clone()).unwrap();
         let credential = &list.credentials[0];
-        assert_eq!(credential.read_grants[0].eco.as_str(), "oci");
+        assert_eq!(credential.read_grants[0].eco.as_str(), "deb");
         assert_eq!(credential.delete_grants[1].eco, Ecosystem::Maven);
         assert_eq!(serde_json::to_value(&list).unwrap(), body);
 
@@ -2081,31 +2240,31 @@ mod tests {
 
     #[test]
     fn migration_issues_and_dependency_grants_keep_unknown_ecosystems() {
-        let oci = json!({
-            "eco": "oci", "package": "acme/base", "versions": "1.*",
+        let deb = json!({
+            "eco": "deb", "package": "acme/base", "versions": "1.*",
             "transitive": false, "dependency": true
         });
         let npm = json!({ "eco": "npm", "package": "@acme/sdk", "versions": "^2.0" });
         let body = json!({
             "project": "ci", "kind": "read", "roles": ["read"], "auth": [],
-            "grants": [npm, oci], "read_grants": [npm, oci],
+            "grants": [npm, deb], "read_grants": [npm, deb],
             "migrationIssues": [
                 { "id": "read-0", "role": "read", "status": "narrowed",
-                  "original": oci, "result": oci, "reason": "narrower" },
+                  "original": deb, "result": deb, "reason": "narrower" },
                 { "id": "read-1", "role": "read", "status": "unsupported",
-                  "original": oci, "result": null, "reason": "no translation" },
+                  "original": deb, "result": null, "reason": "no translation" },
                 { "id": "read-2", "role": "read", "status": "narrowed",
                   "original": npm, "result": npm, "reason": "narrower" }
             ]
         });
         let credential: Credential = serde_json::from_value(body.clone()).unwrap();
         let issues = &credential.migration_issues;
-        assert_eq!(issues[0].original.eco.as_str(), "oci");
-        assert_eq!(issues[0].result.as_ref().unwrap().eco.as_str(), "oci");
+        assert_eq!(issues[0].original.eco.as_str(), "deb");
+        assert_eq!(issues[0].result.as_ref().unwrap().eco.as_str(), "deb");
         assert_eq!(issues[2].original.eco, Ecosystem::Npm);
         assert_eq!(
             credential.grants[1].to_string(),
-            "oci:acme/base:1.*:false:dependency"
+            "deb:acme/base:1.*:false:dependency"
         );
         assert_eq!(serde_json::to_value(&credential).unwrap(), body);
     }
@@ -2113,42 +2272,42 @@ mod tests {
     #[test]
     fn single_package_responses_keep_an_unknown_ecosystem() {
         let yank = json!({
-            "eco": "oci", "name": "acme/app", "version": "1.0.0",
+            "eco": "deb", "name": "acme/app", "version": "1.0.0",
             "published": "2026-10-28T10:12:00Z", "yanked": true, "files": []
         });
         let parsed: YankResponse = serde_json::from_value(yank.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), yank);
 
         let deleted = json!({
-            "eco": "oci", "name": "acme/app", "version": "1.0.0", "deleted": true
+            "eco": "deb", "name": "acme/app", "version": "1.0.0", "deleted": true
         });
         let parsed: DeleteVersionResponse = serde_json::from_value(deleted.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), deleted);
 
-        let package = json!({ "eco": "oci", "name": "acme/app", "deletedVersions": ["1.0.0"] });
+        let package = json!({ "eco": "deb", "name": "acme/app", "deletedVersions": ["1.0.0"] });
         let parsed: DeletePackageResponse = serde_json::from_value(package.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), package);
 
-        let reindex = json!({ "eco": "oci", "name": "acme/app", "manifests": 3 });
+        let reindex = json!({ "eco": "deb", "name": "acme/app", "manifests": 3 });
         let parsed: ReindexResponse = serde_json::from_value(reindex.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), reindex);
 
         let commit = json!({
-            "eco": "oci", "name": "acme/app", "version": "1.0.0",
+            "eco": "deb", "name": "acme/app", "version": "1.0.0",
             "url": "https://packages.example.com/x", "files": []
         });
         let parsed: PublishCommitResponse = serde_json::from_value(commit.clone()).unwrap();
-        assert_eq!(parsed.eco.as_str(), "oci");
+        assert_eq!(parsed.eco.as_str(), "deb");
         assert_eq!(serde_json::to_value(&parsed).unwrap(), commit);
     }
 
     #[test]
     fn requests_that_act_on_an_ecosystem_refuse_an_unknown_one() {
         let init = json!({
-            "eco": "oci", "name": "acme/app", "version": "1.0.0", "files": [], "manifest": {}
+            "eco": "deb", "name": "acme/app", "version": "1.0.0", "files": [], "manifest": {}
         });
         assert!(serde_json::from_value::<PublishInitRequest>(init).is_err());
-        let scope = json!({ "eco": "oci", "package": "acme/app", "version": "1.0.0" });
+        let scope = json!({ "eco": "deb", "package": "acme/app", "version": "1.0.0" });
         assert!(serde_json::from_value::<crate::login::PublishScope>(scope.clone()).is_err());
         assert!(serde_json::from_value::<crate::login::PackageScope>(scope).is_err());
     }

@@ -221,7 +221,7 @@ async fn delete_with_oidc_lets_the_registry_resolve_the_project() {
 async fn an_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
     let server = MockServer::start().await;
     let body = json!({
-        "eco": "oci", "name": "@acme/sdk", "version": "2.3.1",
+        "eco": "deb", "name": "@acme/sdk", "version": "2.3.1",
         "published": "2026-10-28T10:12:00Z", "yanked": true, "files": []
     });
     Mock::given(method("POST"))
@@ -233,7 +233,7 @@ async fn an_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
     sreg(&server, &["yank", "npm", "@acme/sdk", "2.3.1"])
         .await
         .success()
-        .stdout(predicate::str::contains("Yanked oci @acme/sdk 2.3.1"));
+        .stdout(predicate::str::contains("Yanked deb @acme/sdk 2.3.1"));
     let assert = sreg(&server, &["yank", "npm", "@acme/sdk", "2.3.1", "--json"])
         .await
         .success();
@@ -245,19 +245,19 @@ async fn acting_on_an_unknown_ecosystem_is_refused_before_calling_the_registry()
     let server = MockServer::start().await;
 
     for args in [
-        &["yank", "oci", "acme/app", "1.0.0"][..],
-        &["unyank", "oci", "acme/app", "1.0.0"],
-        &["delete", "oci", "acme/app", "1.0.0", "--yes"],
-        &["delete", "oci", "acme/app", "--all", "--yes"],
-        &["auth", "oci"],
+        &["yank", "deb", "acme/app", "1.0.0"][..],
+        &["unyank", "deb", "acme/app", "1.0.0"],
+        &["delete", "deb", "acme/app", "1.0.0", "--yes"],
+        &["delete", "deb", "acme/app", "--all", "--yes"],
+        &["auth", "deb"],
     ] {
         sreg(&server, args)
             .await
             .code(1)
             .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("invalid value 'oci'"))
+            .stderr(predicate::str::contains("invalid value 'deb'"))
             .stderr(predicate::str::contains(
-                "this version of sreg does not support the `oci` ecosystem",
+                "this version of sreg does not support the `deb` ecosystem",
             ))
             .stderr(predicate::str::contains("upgrade sreg"))
             .stderr(predicate::str::contains(
@@ -266,13 +266,13 @@ async fn acting_on_an_unknown_ecosystem_is_refused_before_calling_the_registry()
     }
 
     // Publishing is a command per ecosystem, so there the unknown one is an unknown command.
-    sreg(&server, &["oci", "publish", "--dry-run"])
+    sreg(&server, &["deb", "publish", "--dry-run"])
         .await
         .code(1)
         .stdout(predicate::str::is_empty())
-        .stderr(predicate::str::contains("unrecognized subcommand 'oci'"))
+        .stderr(predicate::str::contains("unrecognized subcommand 'deb'"))
         .stderr(predicate::str::contains(
-            "this version of sreg does not support the `oci` ecosystem",
+            "this version of sreg does not support the `deb` ecosystem",
         ))
         .stderr(predicate::str::contains("upgrade sreg"));
 
@@ -291,7 +291,7 @@ async fn acting_on_an_unknown_ecosystem_is_refused_before_calling_the_registry()
 async fn an_unyank_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
     let server = MockServer::start().await;
     let body = json!({
-        "eco": "oci", "name": "@acme/sdk", "version": "2.3.1",
+        "eco": "deb", "name": "@acme/sdk", "version": "2.3.1",
         "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
     });
     Mock::given(method("POST"))
@@ -303,7 +303,7 @@ async fn an_unyank_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
     sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1"])
         .await
         .success()
-        .stdout(predicate::str::contains("Unyanked oci @acme/sdk 2.3.1"));
+        .stdout(predicate::str::contains("Unyanked deb @acme/sdk 2.3.1"));
     let assert = sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1", "--json"])
         .await
         .success();

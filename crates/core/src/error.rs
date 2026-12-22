@@ -45,7 +45,7 @@ pub enum Error {
     /// An ecosystem this build does not know was named where one has to be acted on.
     #[error(
         "this version of sreg does not support the `{eco}` ecosystem (it supports composer, \
-         npm, cargo, nuget, generic, swift and maven); upgrade sreg if a newer release adds it"
+         npm, cargo, nuget, generic, swift, maven and oci); upgrade sreg if a newer release adds it"
     )]
     UnsupportedEcosystem {
         /// The identifier as it was given.
@@ -57,12 +57,13 @@ pub enum Error {
     Oidc(String),
 
     /// The registry requires a newer client version.
-    #[error(
-        "this version of sreg is too old for the registry; version {min} or newer is required"
-    )]
+    #[error("this version of sreg is too old for the registry; {}", too_old_detail(.min, .message.as_deref()))]
     ClientTooOld {
-        /// Minimum client version accepted by the registry.
+        /// Minimum client version the registry accepts for any request.
         min: String,
+        /// The registry's own explanation, when this client satisfies `min` and only the
+        /// requested operation needs a newer one (the OCI endpoints, `docs/api.md` 3).
+        message: Option<String>,
     },
 
     /// The presigned upload URL was rejected with `403`, usually because it expired.
@@ -105,6 +106,18 @@ pub enum Error {
     #[error("this version already exists in the registry")]
     VersionExists,
 
+    /// The version being published already exists and a requested tag could not be pointed
+    /// at it (`409 tag_conflict`), usually because the published image is another one.
+    #[error(
+        "this version already exists in the registry, and the tag `{tag}` was not set: {message}"
+    )]
+    RetagRefused {
+        /// The tag that was not set.
+        tag: String,
+        /// Human-readable message from the registry.
+        message: String,
+    },
+
     /// A file being appended already exists in the published version
     /// (`409 file_exists`).
     #[error("a file with this name already exists in the published version: {message}")]
@@ -131,4 +144,11 @@ pub enum Error {
         /// The path that replaces the endpoint (`details.replacement`), if the registry said.
         replacement: Option<String>,
     },
+}
+
+fn too_old_detail(min: &str, message: Option<&str>) -> String {
+    match message {
+        Some(message) => format!("the registry says: {message}"),
+        None => format!("version {min} or newer is required"),
+    }
 }

@@ -29,11 +29,13 @@ pub enum Ecosystem {
     Swift,
     /// Java artifacts resolved by Maven and Gradle.
     Maven,
+    /// Docker and OCI images and other OCI artifacts, pulled by container tools.
+    Oci,
 }
 
 impl Ecosystem {
     /// All supported ecosystems.
-    pub const ALL: [Ecosystem; 7] = [
+    pub const ALL: [Ecosystem; 8] = [
         Ecosystem::Composer,
         Ecosystem::Npm,
         Ecosystem::Cargo,
@@ -41,6 +43,7 @@ impl Ecosystem {
         Ecosystem::Generic,
         Ecosystem::Swift,
         Ecosystem::Maven,
+        Ecosystem::Oci,
     ];
 
     /// The identifier used in the API and on the command line.
@@ -53,6 +56,7 @@ impl Ecosystem {
             Ecosystem::Generic => "generic",
             Ecosystem::Swift => "swift",
             Ecosystem::Maven => "maven",
+            Ecosystem::Oci => "oci",
         }
     }
 }
@@ -345,7 +349,7 @@ mod tests {
             Err(Error::UnsupportedEcosystem { eco }) if eco == "pypi"
         ));
         assert!("Composer".parse::<Ecosystem>().is_err());
-        assert!(serde_json::from_str::<Ecosystem>("\"oci\"").is_err());
+        assert!(serde_json::from_str::<Ecosystem>("\"deb\"").is_err());
         assert!(serde_json::from_str::<Ecosystem>("\"Npm\"").is_err());
     }
 
@@ -367,22 +371,22 @@ mod tests {
 
     #[test]
     fn any_ecosystem_keeps_an_unknown_identifier_as_sent() {
-        let any: AnyEcosystem = serde_json::from_str("\"oci\"").unwrap();
-        assert_eq!(any.as_str(), "oci");
-        assert_eq!(any.to_string(), "oci");
+        let any: AnyEcosystem = serde_json::from_str("\"deb\"").unwrap();
+        assert_eq!(any.as_str(), "deb");
+        assert_eq!(any.to_string(), "deb");
         assert_eq!(any.known(), None);
-        assert_eq!(serde_json::to_string(&any).unwrap(), "\"oci\"");
-        assert_eq!(any, AnyEcosystem::from("oci"));
+        assert_eq!(serde_json::to_string(&any).unwrap(), "\"deb\"");
+        assert_eq!(any, AnyEcosystem::from("deb"));
         for eco in Ecosystem::ALL {
             assert_ne!(any, eco);
         }
 
         let err = any.supported().unwrap_err();
-        assert!(matches!(&err, Error::UnsupportedEcosystem { eco } if eco == "oci"));
+        assert!(matches!(&err, Error::UnsupportedEcosystem { eco } if eco == "deb"));
         assert_eq!(
             err.to_string(),
-            "this version of sreg does not support the `oci` ecosystem (it supports composer, \
-             npm, cargo, nuget, generic, swift and maven); upgrade sreg if a newer release adds it"
+            "this version of sreg does not support the `deb` ecosystem (it supports composer, \
+             npm, cargo, nuget, generic, swift, maven and oci); upgrade sreg if a newer release adds it"
         );
     }
 
@@ -465,5 +469,6 @@ mod tests {
             serde_json::from_str::<Ecosystem>("\"maven\"").unwrap(),
             Ecosystem::Maven
         );
+        assert_eq!(serde_json::to_string(&Ecosystem::Oci).unwrap(), "\"oci\"");
     }
 }

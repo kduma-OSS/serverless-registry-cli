@@ -726,7 +726,8 @@ impl From<EcosystemArg> for Ecosystem {
 }
 
 /// Ecosystem selector for the administrative commands; unlike [`EcosystemArg`] it includes
-/// generic files, which have versions to yank and delete but no package manager to configure.
+/// generic files and OCI repositories, which have versions to yank and delete but no package
+/// manager that `sreg auth` configures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum PackageEcosystemArg {
     Composer,
@@ -736,6 +737,7 @@ pub enum PackageEcosystemArg {
     Generic,
     Swift,
     Maven,
+    Oci,
 }
 
 impl From<PackageEcosystemArg> for Ecosystem {
@@ -748,6 +750,7 @@ impl From<PackageEcosystemArg> for Ecosystem {
             PackageEcosystemArg::Generic => Ecosystem::Generic,
             PackageEcosystemArg::Swift => Ecosystem::Swift,
             PackageEcosystemArg::Maven => Ecosystem::Maven,
+            PackageEcosystemArg::Oci => Ecosystem::Oci,
         }
     }
 }
@@ -1138,20 +1141,20 @@ mod tests {
     #[test]
     fn an_unknown_ecosystem_argument_is_recognised_as_unsupported() {
         for args in [
-            &["sreg", "yank", "oci", "acme/app", "1.0.0"][..],
-            &["sreg", "delete", "oci", "acme/app", "--all"],
-            &["sreg", "auth", "oci"],
-            &["sreg", "oci", "publish"],
+            &["sreg", "yank", "deb", "acme/app", "1.0.0"][..],
+            &["sreg", "delete", "deb", "acme/app", "--all"],
+            &["sreg", "auth", "deb"],
+            &["sreg", "deb", "publish"],
             &[
                 "sreg",
                 "--registry",
                 "https://r.example.com",
-                "oci",
+                "deb",
                 "publish",
                 "--dry-run",
             ],
         ] {
-            assert_eq!(refused(args).as_deref(), Some("oci"), "{args:?}");
+            assert_eq!(refused(args).as_deref(), Some("deb"), "{args:?}");
         }
         // Other usage errors are not about an ecosystem this build does not know.
         for args in [
@@ -1160,8 +1163,8 @@ mod tests {
             &["sreg", "--help"],
             // Known, only not something `auth` can configure.
             &["sreg", "auth", "generic"],
-            &["sreg", "oci"],
-            &["sreg", "frobnicate", "oci"],
+            &["sreg", "deb"],
+            &["sreg", "frobnicate", "deb"],
             &["sreg", "publish"],
         ] {
             assert_eq!(refused(args), None, "{args:?}");

@@ -199,11 +199,11 @@ async fn login_refuses_an_ecosystem_this_version_does_not_know() {
     let server = MockServer::start().await;
 
     for args in [
-        ["--publish", "oci:acme/app@1.0.0"],
-        ["--yank", "oci:acme/app@1.0.0"],
-        ["--unyank", "oci:acme/app@1.0.0"],
-        ["--delete", "oci:acme/app@1.0.0"],
-        ["--delete-package", "oci:acme/app"],
+        ["--publish", "deb:acme/app@1.0.0"],
+        ["--yank", "deb:acme/app@1.0.0"],
+        ["--unyank", "deb:acme/app@1.0.0"],
+        ["--delete", "deb:acme/app@1.0.0"],
+        ["--delete-package", "deb:acme/app"],
     ] {
         sreg(&server, &["login", "--no-browser", args[0], args[1]])
             .await
@@ -211,7 +211,7 @@ async fn login_refuses_an_ecosystem_this_version_does_not_know() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains(args[1]))
             .stderr(predicate::str::contains(
-                "this version of sreg does not support the `oci` ecosystem",
+                "this version of sreg does not support the `deb` ecosystem",
             ))
             .stderr(predicate::str::contains("upgrade sreg"))
             .stderr(predicate::str::contains("hint: this is sreg"));

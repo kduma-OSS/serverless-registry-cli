@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn an_unknown_ecosystem_is_refused_as_unsupported_by_this_version() {
-        for spec in ["oci:acme/app@1.0.0", "NPM:acme@1.0.0"] {
+        for spec in ["deb:acme/app@1.0.0", "NPM:acme@1.0.0"] {
             let err = parse_scope(spec).unwrap_err();
             let eco = spec.split(':').next().unwrap();
             let message = format!("{err:#}");
@@ -260,8 +260,8 @@ mod tests {
             );
             assert!(message.contains("upgrade sreg"), "{message}");
         }
-        assert!(format!("{:#}", parse_package("oci:acme/app").unwrap_err())
-            .contains("does not support the `oci` ecosystem"));
+        assert!(format!("{:#}", parse_package("deb:acme/app").unwrap_err())
+            .contains("does not support the `deb` ecosystem"));
     }
 
     #[test]

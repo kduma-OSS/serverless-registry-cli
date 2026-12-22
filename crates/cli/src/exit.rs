@@ -30,9 +30,10 @@ fn core_error(err: &anyhow::Error) -> Option<&Error> {
 /// An extra line printed after the error message, if any.
 pub fn hint_for(err: &anyhow::Error) -> Option<String> {
     match core_error(err) {
-        Some(Error::ClientTooOld { min }) => {
+        Some(Error::ClientTooOld { min, message: None }) => {
             Some(format!("download sreg {min} or newer from {RELEASES_URL}"))
         }
+        Some(Error::ClientTooOld { .. }) => Some(upgrade_hint()),
         Some(Error::UnsupportedEcosystem { .. }) => Some(upgrade_hint()),
         Some(Error::Api { status: 401, .. }) => Some(
             "the token is not valid or has expired; sign in again with `sreg login` or --login"
@@ -45,6 +46,15 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
         Some(Error::VersionExists) => {
             Some("published versions are immutable; bump the version to publish again".into())
         }
+        Some(Error::RetagRefused { .. }) => Some(
+            "a tag moves only to the image at hand; publish a changed image as a new version"
+                .into(),
+        ),
+        Some(Error::Api { code, .. }) if code == "repository_unavailable" => Some(
+            "an administrator has to recover the repository with a reindex (in the panel); \
+             this loses its yanks and manual tags"
+                .into(),
+        ),
         Some(Error::FileExists { .. }) => {
             Some("published files are immutable; use another file name or a new version".into())
         }
@@ -121,7 +131,9 @@ fn ambiguous_hint(version: Option<&str>, files: &[GenericCandidate]) -> String {
 /// Maps an error to the exit code the process should terminate with.
 pub fn code_for(err: &anyhow::Error) -> u8 {
     match core_error(err) {
-        Some(Error::VersionExists | Error::FileExists { .. }) => VERSION_EXISTS,
+        Some(Error::VersionExists | Error::FileExists { .. } | Error::RetagRefused { .. }) => {
+            VERSION_EXISTS
+        }
         Some(Error::ClientTooOld { .. }) => CLIENT_TOO_OLD,
         _ => FAILURE,
     }
@@ -174,8 +186,30 @@ mod tests {
     fn client_too_old_maps_to_its_own_code() {
         let err = anyhow::Error::new(Error::ClientTooOld {
             min: "1.2.0".into(),
+            message: None,
         });
         assert_eq!(code_for(&err), CLIENT_TOO_OLD);
+    }
+
+    #[test]
+    fn an_operation_that_needs_a_newer_client_is_explained_by_the_registry() {
+        let err = anyhow::Error::new(Error::ClientTooOld {
+            min: "0.1.0".into(),
+            message: Some("OCI repositories need sreg 0.7.0 or newer.".into()),
+        });
+        assert_eq!(code_for(&err), CLIENT_TOO_OLD);
+        assert!(err.to_string().contains("need sreg 0.7.0"));
+        assert!(!format!("{err} {}", hint_for(&err).unwrap()).contains("0.1.0"));
+    }
+
+    #[test]
+    fn a_refused_retag_maps_to_the_version_exists_code() {
+        let err = anyhow::Error::new(Error::RetagRefused {
+            tag: "stable".into(),
+            message: "1.0.0 has another digest.".into(),
+        });
+        assert_eq!(code_for(&err), VERSION_EXISTS);
+        assert!(err.to_string().contains("another digest"));
     }
 
     #[test]
@@ -190,6 +224,7 @@ mod tests {
     fn client_too_old_hint_names_the_minimum_and_the_releases() {
         let err = anyhow::Error::new(Error::ClientTooOld {
             min: "1.2.0".into(),
+            message: None,
         });
         let hint = hint_for(&err).unwrap();
         assert!(hint.contains("1.2.0"));
@@ -215,9 +250,9 @@ mod tests {
 
     #[test]
     fn an_unsupported_ecosystem_is_a_generic_failure_that_points_to_the_releases() {
-        let err = anyhow::Error::new(Error::UnsupportedEcosystem { eco: "oci".into() });
+        let err = anyhow::Error::new(Error::UnsupportedEcosystem { eco: "deb".into() });
         assert_eq!(code_for(&err), FAILURE);
-        assert!(err.to_string().contains("does not support the `oci`"));
+        assert!(err.to_string().contains("does not support the `deb`"));
         assert!(hint_for(&err).unwrap().contains(RELEASES_URL));
     }
 

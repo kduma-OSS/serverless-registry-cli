@@ -75,7 +75,7 @@ pub async fn run_packager(
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag,
-        append: None,
+        ..PublishOptions::default()
     };
     publish_package(
         global,
@@ -122,7 +122,7 @@ pub async fn run_archive(
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag,
-        append: None,
+        ..PublishOptions::default()
     };
     publish_package(
         global,
@@ -195,6 +195,24 @@ pub async fn publish_package(
         PublishOutcome::Published { response } => {
             out.emit(&response, || print_published(&response))
         }
+        PublishOutcome::Retagged { tags } => {
+            let report = RetaggedReport {
+                retagged: true,
+                eco: package.eco,
+                name: package.name.clone(),
+                version: package.version.clone(),
+                tags: tags.into_iter().map(|tag| tag.tag).collect(),
+            };
+            out.emit(&report, || {
+                println!(
+                    "{} {} {}: the same image is already published; tagged {}",
+                    report.eco,
+                    report.name,
+                    report.version,
+                    report.tags.join(", ")
+                )
+            })
+        }
     }
 }
 
@@ -205,6 +223,17 @@ struct SkippedReport {
     eco: Ecosystem,
     name: String,
     version: String,
+}
+
+/// `--json` output when the version is already published with the same image and only the
+/// manual tags were set.
+#[derive(Serialize)]
+struct RetaggedReport {
+    retagged: bool,
+    eco: Ecosystem,
+    name: String,
+    version: String,
+    tags: Vec<String>,
 }
 
 /// `--dry-run --json` output. The presigned URLs are deliberately left out.
