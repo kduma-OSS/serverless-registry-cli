@@ -569,7 +569,8 @@ pub struct OciPublishArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Exit with 0 instead of 2 when the version is already published (409)
+    /// Exit with 0 instead of 2 when the version is already published (409). If it is another
+    /// image, a warning says so
     #[arg(long)]
     pub skip_existing: bool,
 

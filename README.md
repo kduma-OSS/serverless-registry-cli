@@ -125,7 +125,7 @@ uploads the files the registry does not have yet with `PUT` (up to 4 at a time, 
 each with backoff; a new `init` when the presigned URLs expire) and calls `commit`. All of them accept `--dry-run` (stop after `init`),
 `--skip-existing` (when the version, or an appended file, is already published, print
 `version already published, skipping` and exit with `0` instead of `2`; with `--json`
-the output is `{ "skipped": true, "eco", "name", "version" }`), and `--oidc` with an
+the output is `{ "skipped": true, "eco", "name", "version" }`, for `oci` also with the digests), and `--oidc` with an
 optional `--oidc-project <p>` (authenticate with a GitHub Actions OIDC token instead of
 `REGISTRY_TOKEN`: `<p>:gh.<jwt>`, or `_:gh.<jwt>` without `--oidc-project`, which lets
 the registry find the project from the repository the token was issued to;
@@ -549,7 +549,16 @@ serves; build with `--output type=oci` or convert it with
   layout, which changes its digest; `--preserve-digests` makes it fail instead.
 - **Several images in one layout**: choose one with `--image <reference name or digest>`.
 - **Publishing again**: when the version exists with the same digest, `--tag` still sets the
-  tags and the command succeeds. With another digest it exits with `2`.
+  tags and the command succeeds. With another digest it exits with `2`. With `--skip-existing`
+  and no `--tag` it succeeds, but warns about the other image and leaves out the artifacts
+  attached to the local one. `--json` then has `localDigest`, `storedDigest` and
+  `digestMismatch`; the last two are missing when the token may not list the repository.
+- **Long uploads**: an image has 12 hours to start its uploads and 23 to be committed, longer than
+  a `--login` token (15 minutes) or an OIDC token lives. When the token expires on the way,
+  `sreg` requests a new OIDC token, or asks you to approve the same request again (it keeps asking
+  for about 12 hours), and commits what is already uploaded. A static token is never replaced.
+- **`--json`** prints one document: the answer for the image, with a `referrers` list (`version`,
+  `digest`, `subject` and `status` of each attached artifact) when there are any.
 - **Attached artifacts**: what the layout holds besides the image and refers to it (`subject`,
   or the cosign names `sha256-<hex>.sig`, `.att` and `.sbom`) is published after it, each
   artifact as a version of its own. `--no-referrers` leaves them out. When some of them fail,

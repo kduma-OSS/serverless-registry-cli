@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A `--login` or OIDC token that expires during a long upload is replaced: `sreg` asks for
     the same approval again, or requests a new OIDC token, and commits the files that are
     already uploaded. This holds for attached artifacts, copies and the other ecosystems, too.
+  - `--skip-existing` warns when the published version is another image, and does not attach the
+    artifacts of the local one. `--json` compares the root digests in `localDigest`,
+    `storedDigest` and `digestMismatch`.
   - `docker save` archives are refused.
 - `sreg auth oci` prints a `docker login` command for the registry (with `--login`, `--oidc` or a
   token), and with `--json` its `host`, `username` and `password`.

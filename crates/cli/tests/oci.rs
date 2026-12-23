@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use common::{error, init_body, json, sreg, stdout_json};
 use layouts::{hex, image_manifest, TestLayout, LAYER, OCI_INDEX, OCI_MANIFEST};
-use oci_registry::{calls, commit_body, registry, uploaded, COMMIT, INIT};
+use oci_registry::{calls, commit_body, on_init, registry, uploaded, COMMIT, INIT};
 use predicates::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -361,4 +361,89 @@ async fn what_cannot_be_published_fails_before_the_registry_is_contacted() {
             .stderr(predicate::str::contains(expected));
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// Lists 1.4.2 of `acme/api` with the root digest `digest`.
+async fn mount_listing(server: &MockServer, digest: &Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/v1/packages/oci/acme%2Fapi"))
+        .respond_with(json(
+            200,
+            json!({
+                "eco": "oci", "name": "acme/api",
+                "versions": [{
+                    "version": "1.4.2", "published": "2026-10-28T10:12:00Z",
+                    "yanked": false, "files": [],
+                    "oci": {
+                        "digest": digest, "mediaType": OCI_MANIFEST, "kind": "image", "tags": []
+                    }
+                }]
+            }),
+        ))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipping_tells_another_image_from_the_same_one() {
+    let (mut layout, root) = TestLayout::single_arch();
+    let sbom = layout.artifact("sbom", Some(&root));
+    layout.list(&sbom, None);
+    let dir = tempfile::tempdir().unwrap();
+    let tar = layout.write_tar(dir.path());
+    let args = [
+        "oci",
+        "publish",
+        tar.to_str().unwrap(),
+        "acme/api:1.4.2",
+        "--skip-existing",
+    ];
+    let json_args = [&args[..], &["--json"]].concat();
+    let start = || async {
+        let server = registry(&[]).await;
+        let exists = error(409, "version_exists", "This version is already published.");
+        on_init(&server, "1.4.2", 9, exists).await;
+        server
+    };
+
+    let other = json!(format!("sha256:{}", "a".repeat(64)));
+    let server = start().await;
+    mount_listing(&server, &other).await;
+    sreg(&server, &args)
+        .await
+        .success()
+        .stdout(predicate::str::contains("already published, skipping"))
+        .stderr(predicate::str::contains(
+            "warning: acme/api 1.4.2 is published with another image",
+        ))
+        .stderr(predicate::str::contains(other.as_str().unwrap()))
+        .stderr(predicate::str::contains(root["digest"].as_str().unwrap()));
+    let report = stdout_json(&sreg(&server, &json_args).await.success());
+    assert_eq!(report["skipped"], true);
+    assert_eq!(report["digestMismatch"], true);
+    assert_eq!(report["localDigest"], root["digest"]);
+    assert_eq!(report["storedDigest"], other);
+    // What is attached to the local image has nothing to be attached to.
+    assert_eq!(report["referrers"][0]["status"], "skipped");
+    assert_eq!(calls(&server, INIT).await, 2);
+
+    let server = start().await;
+    mount_listing(&server, &root["digest"]).await;
+    let report = stdout_json(&sreg(&server, &json_args).await.success());
+    assert_eq!(report["digestMismatch"], false);
+    assert_eq!(report["referrers"][0]["status"], "published");
+    sreg(&server, &args)
+        .await
+        .success()
+        .stderr(predicate::str::contains("another image").not());
+
+    // A token that may only publish cannot tell.
+    let server = start().await;
+    let report = stdout_json(&sreg(&server, &json_args).await.success());
+    assert_eq!(report["localDigest"], root["digest"]);
+    assert!(report.get("digestMismatch").is_none());
+    sreg(&server, &args)
+        .await
+        .success()
+        .stderr(predicate::str::contains("is unknown"));
 }

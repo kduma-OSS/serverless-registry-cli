@@ -6,7 +6,7 @@ use anyhow::{bail, Context};
 use serde::Serialize;
 use sreg_core::publish::{PublishOptions, Retag};
 use sreg_core::{Client, Ecosystem, Error, Package, PackageOptions};
-use sreg_eco_oci::name::Target;
+use sreg_eco_oci::name::{untagged_digest, Target};
 use sreg_eco_oci::referrer::cosign_subject;
 use sreg_eco_oci::{root_digest, OciImage, OciPackager, Referrer};
 
@@ -78,24 +78,39 @@ impl Publisher<'_> {
         }
         let client = client(self.global, &self.args.oidc, scopes).await?;
 
+        let local = root_digest(&package)?;
+        // Another image is published under this version, and was skipped.
+        let mut mismatch = false;
         let image = match subject {
             Some(subject) if !self.args.dry_run => {
                 let alone = Referrer { package, subject };
                 match self.attach(&client, &alone).await? {
                     Attachment::Published(report) | Attachment::Replaced(report) => report,
-                    Attachment::Exists | Attachment::Skipped => Report::skipped(&alone.package),
+                    Attachment::Exists => {
+                        Report::skipped_image(&alone.package, local.clone(), Some(local))
+                    }
+                    Attachment::Skipped { stored } => {
+                        Report::skipped_image(&alone.package, local, stored)
+                    }
                 }
             }
             _ => {
                 let options = PublishOptions {
                     retag: Some(Retag {
-                        digest: root_digest(&package)?,
+                        digest: local.clone(),
                         tags: target.tags.clone(),
                     }),
                     ..self.options()
                 };
                 let skip = self.args.skip_existing;
-                publish_package(&client, self.out, &package, options, skip).await?
+                match publish_package(&client, self.out, &package, options, skip).await? {
+                    Report::Skipped(_) => {
+                        let stored = self.stored_digest(&client, &package).await;
+                        mismatch = stored.as_ref().is_some_and(|stored| *stored != local);
+                        Report::skipped_image(&package, local, stored)
+                    }
+                    report => report,
+                }
             }
         };
         if !self.out.is_json() {
@@ -108,7 +123,11 @@ impl Publisher<'_> {
         let mut missing = BTreeSet::new();
         for referrer in &referrers {
             let mut result = ReferrerReport::new(referrer)?;
-            if self.args.dry_run {
+            if mismatch {
+                // They belong to the local image, which the registry does not have.
+                result.status = "skipped";
+                result.message = Some("the published image is another one".into());
+            } else if self.args.dry_run {
                 // The registry accepts a referrer only once its subject is published.
                 result.status = "planned";
             } else if missing.contains(&referrer.subject) {
@@ -116,7 +135,13 @@ impl Publisher<'_> {
                 missing.insert(result.digest.clone());
             } else {
                 match self.attach(&client, referrer).await {
-                    Ok(attachment) => result.status = attachment.status(),
+                    Ok(attachment) => {
+                        result.status = attachment.status();
+                        if let Attachment::Skipped { stored } = attachment {
+                            result.digest_mismatch = stored.as_ref().map(|_| true);
+                            result.stored_digest = stored;
+                        }
+                    }
                     Err(err) => {
                         result.message = Some(format!("{err:#}"));
                         missing.insert(result.digest.clone());
@@ -170,7 +195,7 @@ impl Publisher<'_> {
             return Ok(Attachment::Replaced(report));
         }
         if self.args.skip_existing {
-            return Ok(Attachment::Skipped);
+            return Ok(Attachment::Skipped { stored });
         }
         let detail = match stored {
             Some(digest) => format!("it is another artifact ({digest})"),
@@ -189,6 +214,10 @@ impl Publisher<'_> {
     /// The root digest of the published version of the same name, if a token at hand can
     /// see it.
     async fn stored_digest(&self, client: &Client, package: &Package) -> Option<String> {
+        // The name of an untagged version is its digest.
+        if let Some(digest) = untagged_digest(&package.version) {
+            return Some(digest);
+        }
         let repository = match client.package(Ecosystem::Oci, &package.name).await {
             Ok(repository) => repository,
             // The token of a login cannot list anything; the configured one may.
@@ -234,8 +263,11 @@ enum Attachment {
     Replaced(Report),
     /// The same artifact is already published.
     Exists,
-    /// `--skip-existing`: another artifact may be published under its cosign name.
-    Skipped,
+    /// `--skip-existing`: another artifact is published under its cosign name, or may be when
+    /// the token cannot see its digest.
+    Skipped {
+        stored: Option<String>,
+    },
 }
 
 impl Attachment {
@@ -244,7 +276,7 @@ impl Attachment {
             Attachment::Published(_) => "published",
             Attachment::Replaced(_) => "replaced",
             Attachment::Exists => "exists",
-            Attachment::Skipped => "skipped",
+            Attachment::Skipped { .. } => "skipped",
         }
     }
 }
@@ -259,12 +291,18 @@ struct ImageReport {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReferrerReport {
     version: String,
     digest: String,
     subject: String,
     /// `published`, `exists`, `replaced`, `skipped`, `failed` or, in a dry run, `planned`.
     status: &'static str,
+    /// With `skipped`: the digest of the other artifact published under this name, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    digest_mismatch: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
 }
@@ -276,6 +314,8 @@ impl ReferrerReport {
             digest: root_digest(&referrer.package)?,
             subject: referrer.subject.clone(),
             status: "failed",
+            stored_digest: None,
+            digest_mismatch: None,
             message: None,
         })
     }
@@ -288,9 +328,15 @@ impl ReferrerReport {
             "published" => println!("Attached {version} to {subject}"),
             "replaced" => println!("Replaced {version}, attached to {subject}"),
             "exists" => println!("{version} is already attached to {subject}"),
-            "skipped" => {
-                println!("{version} is already published, possibly with other content; skipping it")
-            }
+            "skipped" => match (&self.stored_digest, &self.message) {
+                (Some(stored), _) => println!(
+                    "{version} is already published with other content ({stored}); skipping it"
+                ),
+                (None, Some(message)) => println!("{version} is not attached: {message}"),
+                (None, None) => println!(
+                    "{version} is already published, possibly with other content; skipping it"
+                ),
+            },
             "planned" => println!("Would then attach {version} to {subject}"),
             _ => eprintln!(
                 "Could not attach {version} to {subject}: {}",

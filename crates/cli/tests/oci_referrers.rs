@@ -212,6 +212,9 @@ async fn an_existing_cosign_artifact_is_compared() {
             Signed::statuses(&report),
             ["skipped", "published", "published"]
         );
+        let skipped = &report["referrers"][0];
+        assert_eq!(skipped.get("storedDigest"), digest);
+        assert_eq!(skipped.get("digestMismatch"), digest.map(|_| &json!(true)));
     }
 }
 

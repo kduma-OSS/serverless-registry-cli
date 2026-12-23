@@ -272,11 +272,16 @@ pub enum Report {
 impl Report {
     /// `package` is already published.
     pub fn skipped(package: &Package) -> Self {
+        Report::Skipped(SkippedReport::new(package))
+    }
+
+    /// An image or artifact is already published under the name of `package`, with the root
+    /// digest `stored` if that is known.
+    #[cfg(feature = "oci")]
+    pub fn skipped_image(package: &Package, local: String, stored: Option<String>) -> Self {
         Report::Skipped(SkippedReport {
-            skipped: true,
-            eco: package.eco,
-            name: package.name.clone(),
-            version: package.version.clone(),
+            digests: Some(DigestComparison::new(local, stored)),
+            ..SkippedReport::new(package)
         })
     }
 
@@ -292,10 +297,16 @@ impl Report {
                 report.version,
                 report.tags.join(", ")
             ),
-            Report::Skipped(report) => println!(
-                "{} {} {}: version already published, skipping",
-                report.eco, report.name, report.version
-            ),
+            Report::Skipped(report) => {
+                println!(
+                    "{} {} {}: version already published, skipping",
+                    report.eco, report.name, report.version
+                );
+                #[cfg(feature = "oci")]
+                if let Some(warning) = report.warning() {
+                    eprintln!("{warning}");
+                }
+            }
         }
     }
 }
@@ -307,6 +318,65 @@ pub struct SkippedReport {
     eco: Ecosystem,
     name: String,
     version: String,
+    #[cfg(feature = "oci")]
+    #[serde(flatten)]
+    digests: Option<DigestComparison>,
+}
+
+impl SkippedReport {
+    fn new(package: &Package) -> Self {
+        SkippedReport {
+            skipped: true,
+            eco: package.eco,
+            name: package.name.clone(),
+            version: package.version.clone(),
+            #[cfg(feature = "oci")]
+            digests: None,
+        }
+    }
+
+    #[cfg(feature = "oci")]
+    fn warning(&self) -> Option<String> {
+        let digests = self.digests.as_ref()?;
+        let what = format!("{} {}", self.name, self.version);
+        match (&digests.stored_digest, digests.digest_mismatch) {
+            (Some(stored), Some(true)) => Some(format!(
+                "warning: {what} is published with another image: the registry has {stored}, \
+                 this one is {}; publish it as a new version",
+                digests.local_digest
+            )),
+            (None, _) => Some(format!(
+                "note: whether the published {what} is this image ({}) is unknown, because the \
+                 token cannot list the repository",
+                digests.local_digest
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// How the root digest of a skipped image relates to the published one.
+#[cfg(feature = "oci")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestComparison {
+    local_digest: String,
+    /// Absent, like `digest_mismatch`, when the token cannot see the published version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    digest_mismatch: Option<bool>,
+}
+
+#[cfg(feature = "oci")]
+impl DigestComparison {
+    fn new(local_digest: String, stored_digest: Option<String>) -> Self {
+        DigestComparison {
+            digest_mismatch: stored_digest.as_ref().map(|stored| *stored != local_digest),
+            local_digest,
+            stored_digest,
+        }
+    }
 }
 
 /// `--json` output when the version is already published with the same image and only the
