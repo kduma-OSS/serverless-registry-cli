@@ -10,6 +10,7 @@ fn help_lists_all_commands() {
         "whoami",
         "auth",
         "version",
+        "dev-version",
         "yank",
         "unyank",
         "delete",

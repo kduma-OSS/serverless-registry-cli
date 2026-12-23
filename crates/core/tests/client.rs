@@ -708,7 +708,7 @@ async fn old_worker_is_detected_after_a_v2_404_without_touching_v1_credentials()
         .await
         .unwrap_err();
 
-    assert!(matches!(&err, Error::WorkerTooOld { version } if version == "0.5.2"));
+    assert!(matches!(&err, Error::WorkerTooOld { version, .. } if version == "0.5.2"));
     let text = err.to_string();
     assert!(text.contains("Worker 0.5.2 is too old"), "{text}");
     assert!(text.contains("Worker 0.6.0 or newer (/api/v2)"), "{text}");
@@ -759,7 +759,7 @@ async fn plain_html_404_on_v2_path_of_an_old_worker_means_old_worker() {
         .credential("x")
         .await
         .unwrap_err();
-    assert!(matches!(&err, Error::WorkerTooOld { version } if version == "0.5.2"));
+    assert!(matches!(&err, Error::WorkerTooOld { version, .. } if version == "0.5.2"));
 }
 
 #[tokio::test]
@@ -1013,4 +1013,42 @@ async fn a_0_5_credential_without_migration_issues_still_parses() {
         .get("migrationIssues")
         .is_none());
     assert!(client.version().await.unwrap().api_versions.is_none());
+}
+
+#[tokio::test]
+async fn require_feature_compares_the_worker_version() {
+    use sreg_core::error::WorkerFeature;
+
+    for (version, supported) in [("0.6.2", false), ("0.7.0", true), ("0.8.1", true)] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/version"))
+            .respond_with(ok(
+                json!({ "version": version, "minClientVersion": "0.1.0", "schemaVersion": 6 }),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Without a token: the version endpoint is anonymous.
+        let result = client(&server, None)
+            .require_feature(WorkerFeature::DevBuilds)
+            .await;
+        if supported {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    Error::WorkerTooOld { version: found, feature: WorkerFeature::DevBuilds }
+                        if found == version
+                ),
+                "{err:?}"
+            );
+            assert!(
+                err.to_string().contains("does not support dev builds"),
+                "{err}"
+            );
+        }
+    }
 }

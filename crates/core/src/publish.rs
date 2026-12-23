@@ -6,7 +6,8 @@ use std::time::SystemTime;
 use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::models::{
-    FileUpload, PublishCommitResponse, PublishFile, PublishInitRequest, PublishInitResponse,
+    DevInit, FileUpload, PublishCommitResponse, PublishFile, PublishInitRequest,
+    PublishInitResponse,
 };
 use crate::packager::{Package, PackageFile};
 use crate::retry::is_retryable;
@@ -25,6 +26,9 @@ pub struct PublishOptions {
     /// Generic only: `Some(true)` adds the files to an already published version,
     /// `Some(false)` requires a new version; `None` omits the field.
     pub append: Option<bool>,
+    /// Publishes a dev build: the `dev` field of `init`. The version of the package must
+    /// be the dev build version of this channel and commit.
+    pub dev: Option<DevInit>,
 }
 
 /// Result of a publish.
@@ -54,7 +58,7 @@ pub async fn publish(
     package: &Package,
     opts: PublishOptions,
 ) -> Result<PublishOutcome> {
-    let request = init_request(package, opts.tag, opts.append)?;
+    let request = init_request(package, opts.tag, opts.append, opts.dev)?;
     let uploader = Uploader::new(client.retry_policy())?;
 
     let mut inits = 0;
@@ -122,6 +126,7 @@ fn init_request(
     package: &Package,
     tag: Option<String>,
     append: Option<bool>,
+    dev: Option<DevInit>,
 ) -> Result<PublishInitRequest> {
     if package.files.is_empty() {
         return Err(Error::InvalidInput(
@@ -155,6 +160,7 @@ fn init_request(
         manifest: package.manifest.clone(),
         tag,
         append,
+        dev,
     })
 }
 

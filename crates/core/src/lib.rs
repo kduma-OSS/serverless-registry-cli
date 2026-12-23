@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod client;
+pub mod dev;
 pub mod digest;
 pub mod download;
 pub mod error;

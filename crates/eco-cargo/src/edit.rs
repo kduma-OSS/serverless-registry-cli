@@ -29,11 +29,20 @@ pub fn set_package_version(text: &str, version: &str) -> Result<String, Error> {
                 .as_table_like()
                 .is_some_and(|table| table.contains_key("workspace"))
             {
+                // A dev build version changes with every commit, so committing it to
+                // the workspace is no answer.
+                let advice = if sreg_core::dev::is_dev_version(version) {
+                    "give the crate its own `version` in its Cargo.toml, or set `version` in \
+                     `[workspace.package]` to the output of `sreg dev-version` in the CI job \
+                     (without committing it) before publishing with --dev"
+                } else {
+                    "set `version` in `[workspace.package]` of the workspace's Cargo.toml (and \
+                     commit it) instead"
+                };
                 return Err(Error::InvalidInput(format!(
                     "the crate inherits its version from the workspace \
                      (`version.workspace = true`), so sreg cannot set it to {version} for this \
-                     crate alone; set `version` in `[workspace.package]` of the workspace's \
-                     Cargo.toml (and commit it) instead"
+                     crate alone; {advice}"
                 )));
             } else {
                 return Err(Error::InvalidInput(
@@ -92,6 +101,19 @@ serde = { version = "1.0", features = ["derive"] }
             assert!(message.contains("version.workspace = true"), "{message}");
             assert!(message.contains("[workspace.package]"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_dev_build_of_a_workspace_version_is_not_told_to_commit_it() {
+        let manifest = "[package]\nname = \"x\"\nversion.workspace = true\n";
+        let version = "1.4.3-alpha.0.main.20261223101502.g3f2a1bc";
+        let message = set_package_version(manifest, version)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("version.workspace = true"), "{message}");
+        assert!(message.contains(version), "{message}");
+        assert!(message.contains("sreg dev-version"), "{message}");
+        assert!(!message.contains("commit it) instead"), "{message}");
     }
 
     #[test]

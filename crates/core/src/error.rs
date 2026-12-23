@@ -3,6 +3,61 @@
 /// Convenience alias for results carrying [`enum@Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// A feature of the registry that older Workers lack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerFeature {
+    /// Grant management through `/api/v2`.
+    GrantManagement,
+    /// Dev builds: the `dev` field of `publish/init` and the dev channels of the feeds.
+    DevBuilds,
+}
+
+impl WorkerFeature {
+    /// What the feature is called in messages.
+    pub const fn name(self) -> &'static str {
+        match self {
+            WorkerFeature::GrantManagement => "grant management",
+            WorkerFeature::DevBuilds => "dev builds",
+        }
+    }
+
+    /// The first Worker version with the feature.
+    pub const fn min_worker(self) -> &'static str {
+        match self {
+            WorkerFeature::GrantManagement => "0.6.0",
+            WorkerFeature::DevBuilds => "0.7.0",
+        }
+    }
+
+    /// Whether a Worker reporting `version` has the feature; `false` when the version is
+    /// not valid semver. A prerelease of the first version with the feature counts as
+    /// having it.
+    pub fn supported_by(self, version: &str) -> bool {
+        let (Ok(worker), Ok(min)) = (
+            semver::Version::parse(version),
+            semver::Version::parse(self.min_worker()),
+        ) else {
+            return false;
+        };
+        (worker.major, worker.minor, worker.patch) >= (min.major, min.minor, min.patch)
+    }
+
+    /// The message of [`Error::WorkerTooOld`] for a Worker reporting `version`.
+    fn too_old(self, version: &str) -> String {
+        let (name, min) = (self.name(), self.min_worker());
+        match self {
+            WorkerFeature::GrantManagement => format!(
+                "the registry Worker {version} is too old for this command: {name} needs \
+                 Worker {min} or newer (/api/v2); update the Worker"
+            ),
+            WorkerFeature::DevBuilds => format!(
+                "this registry (Worker {version}) does not support {name}; it needs {min} or \
+                 newer; update the Worker"
+            ),
+        }
+    }
+}
+
 /// Errors returned by the `sreg` library crates.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -103,14 +158,14 @@ pub enum Error {
         message: String,
     },
 
-    /// The Worker does not serve `/api/v2`, which the command needs (grant management).
-    #[error(
-        "the registry Worker {version} is too old for this command: grant management needs \
-         Worker 0.6.0 or newer (/api/v2); update the Worker"
-    )]
+    /// The Worker is older than a feature the command needs: it does not serve `/api/v2`
+    /// (grant management), or it does not know dev builds.
+    #[error("{}", feature.too_old(version))]
     WorkerTooOld {
         /// Version the Worker reported in `GET /api/v1/version`.
         version: String,
+        /// What the command needs, and since which Worker version it exists.
+        feature: WorkerFeature,
     },
 
     /// The endpoint moved (`410 gone`), e.g. a credential path under `/api/v1`.
@@ -121,4 +176,45 @@ pub enum Error {
         /// The path that replaces the endpoint (`details.replacement`), if the registry said.
         replacement: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_too_old_names_the_feature_and_the_version_it_needs() {
+        let grants = Error::WorkerTooOld {
+            version: "0.5.2".into(),
+            feature: WorkerFeature::GrantManagement,
+        };
+        assert_eq!(
+            grants.to_string(),
+            "the registry Worker 0.5.2 is too old for this command: grant management needs \
+             Worker 0.6.0 or newer (/api/v2); update the Worker"
+        );
+        let dev = Error::WorkerTooOld {
+            version: "0.6.2".into(),
+            feature: WorkerFeature::DevBuilds,
+        };
+        assert_eq!(
+            dev.to_string(),
+            "this registry (Worker 0.6.2) does not support dev builds; it needs 0.7.0 or newer; \
+             update the Worker"
+        );
+    }
+
+    #[test]
+    fn features_are_compared_with_the_worker_version() {
+        let dev = WorkerFeature::DevBuilds;
+        assert!(!dev.supported_by("0.6.2"));
+        assert!(!dev.supported_by("0.6.99"));
+        assert!(dev.supported_by("0.7.0"));
+        assert!(dev.supported_by("0.7.0-beta.1"));
+        assert!(dev.supported_by("0.10.0"));
+        assert!(dev.supported_by("1.0.0"));
+        assert!(!dev.supported_by("garbage"));
+        assert!(!dev.supported_by(""));
+        assert!(WorkerFeature::GrantManagement.supported_by("0.6.0"));
+    }
 }

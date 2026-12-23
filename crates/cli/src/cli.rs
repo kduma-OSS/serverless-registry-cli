@@ -131,6 +131,9 @@ pub enum Command {
     /// Sign in through the browser and print a short-lived token to export
     Login(LoginArgs),
 
+    /// Print the version `publish --dev` would publish for the commit on HEAD
+    DevVersion(DevVersionArgs),
+
     /// Show the version of sreg and, with --registry, of the registry
     Version,
 }
@@ -177,6 +180,7 @@ impl Command {
             Command::Delete(_) => "delete",
             Command::Auth(_) => "auth",
             Command::Login(_) => "login",
+            Command::DevVersion(_) => "dev-version",
             Command::Version => "version",
         }
     }
@@ -208,6 +212,109 @@ pub struct OidcArgs {
     pub login: bool,
 }
 
+/// The dev build flags of the `publish` commands: publish a build of the commit on HEAD
+/// under a version sreg computes, `<base>-alpha.0.<channel>.<number>.g<sha>`.
+#[cfg(any(
+    feature = "composer",
+    feature = "npm",
+    feature = "cargo",
+    feature = "nuget",
+    feature = "generic",
+    feature = "swift",
+    feature = "maven"
+))]
+#[derive(Args)]
+pub struct DevArgs {
+    /// Publish a dev build of the commit on HEAD: the version is computed as
+    /// <base>-alpha.0.<channel>.<number>.g<sha> (print it with `sreg dev-version`);
+    /// needs a registry with Worker 0.7.0 or newer
+    #[arg(long, help_heading = "Dev builds")]
+    pub dev: bool,
+
+    /// Dev channel of the build; implies --dev (default: from GITHUB_REF or the current
+    /// branch: the branch name, `pr-<N>` for a pull request, `b-<slug>-<hash>` for a
+    /// branch name that is not a channel name)
+    #[arg(long, help_heading = "Dev builds", value_name = "CHANNEL")]
+    pub channel: Option<String>,
+
+    /// Base version of the dev build, MAJOR.MINOR.PATCH (default: 0.0.0 for a pull
+    /// request, otherwise the next patch after the highest release tag reachable from
+    /// HEAD, or 0.0.1 without one); needed in a shallow clone
+    #[arg(long, help_heading = "Dev builds", value_name = "X.Y.Z")]
+    pub dev_base: Option<String>,
+
+    /// Build number of the dev build: decimal, at most 15 digits (default: the commit
+    /// time of HEAD in UTC as YYYYMMDDHHMMSS)
+    #[arg(long, help_heading = "Dev builds", value_name = "N")]
+    pub build_number: Option<String>,
+}
+
+#[cfg(any(
+    feature = "composer",
+    feature = "npm",
+    feature = "cargo",
+    feature = "nuget",
+    feature = "generic",
+    feature = "swift",
+    feature = "maven"
+))]
+impl DevArgs {
+    /// Whether a dev build is being published: `--dev`, or `--channel`, which implies it.
+    pub fn enabled(&self) -> bool {
+        self.dev || self.channel.is_some()
+    }
+
+    /// The options of the dev build, with the tag prefix of the command; `None` when no
+    /// dev build is being published.
+    pub fn options(
+        &self,
+        tag_prefix: Option<&str>,
+    ) -> anyhow::Result<Option<sreg_core::dev::DevOptions>> {
+        if !self.enabled() {
+            if self.dev_base.is_some() || self.build_number.is_some() {
+                anyhow::bail!(
+                    "--dev-base and --build-number describe a dev build; add --dev (or --channel)"
+                );
+            }
+            return Ok(None);
+        }
+        Ok(Some(sreg_core::dev::DevOptions {
+            channel: self.channel.clone(),
+            dev_base: self.dev_base.clone(),
+            build_number: self.build_number.clone(),
+            tag_prefix: tag_prefix.map(str::to_owned),
+        }))
+    }
+}
+
+/// Prints the version of the dev build of the commit on HEAD, exactly as `publish --dev`
+/// with the same flags computes it; it contacts no registry. Builds that need the version
+/// before they run (Maven, archives published with --archive) take it from here.
+#[derive(Args)]
+pub struct DevVersionArgs {
+    /// Dev channel of the build (default: from GITHUB_REF or the current branch: the
+    /// branch name, `pr-<N>` for a pull request, `b-<slug>-<hash>` for a branch name that
+    /// is not a channel name)
+    #[arg(long, value_name = "CHANNEL")]
+    pub channel: Option<String>,
+
+    /// Base version of the dev build, MAJOR.MINOR.PATCH (default: 0.0.0 for a pull
+    /// request, otherwise the next patch after the highest release tag reachable from
+    /// HEAD, or 0.0.1 without one); needed in a shallow clone
+    #[arg(long, value_name = "X.Y.Z")]
+    pub dev_base: Option<String>,
+
+    /// Build number of the dev build: decimal, at most 15 digits (default: the commit
+    /// time of HEAD in UTC as YYYYMMDDHHMMSS)
+    #[arg(long, value_name = "N")]
+    pub build_number: Option<String>,
+
+    /// Release tags are <PREFIX><semver> instead of v<semver>, e.g. `foo/v` for
+    /// foo/v1.2.3; the base follows the highest one reachable from HEAD
+    #[arg(long, value_name = "PREFIX")]
+    pub tag_prefix: Option<String>,
+}
+
 /// Options shared by the `publish` commands of composer, npm, cargo, nuget, swift and
 /// maven.
 #[cfg(any(
@@ -224,13 +331,22 @@ pub struct PublishArgs {
     /// v1.2.3 -> 1.2.3; npm, cargo and nuget: written into the manifest before packaging;
     /// maven: selects the version directory). With --archive it only has to agree with
     /// the archive (composer: it is the version when composer.json declares none)
-    #[arg(long = "version", id = "package_version", value_name = "VERSION")]
+    #[arg(
+        long = "version",
+        id = "package_version",
+        value_name = "VERSION",
+        conflicts_with_all = ["dev", "channel", "dev_base", "build_number"]
+    )]
     pub version: Option<String>,
 
     /// Take the version from the tag on HEAD that starts with this prefix, e.g. `foo/v`
-    /// for foo/v1.2.3 (default without --version: tags of the form v<semver>)
+    /// for foo/v1.2.3 (default without --version: tags of the form v<semver>). With
+    /// --dev: the prefix of the release tags the base of the dev build follows
     #[arg(long, value_name = "PREFIX", conflicts_with = "package_version")]
     pub tag_prefix: Option<String>,
+
+    #[command(flatten)]
+    pub dev: DevArgs,
 
     /// Stop after the registry has accepted the upload declaration (`init`)
     #[arg(long)]
@@ -288,8 +404,13 @@ pub struct NpmPublishArgs {
     #[command(flatten)]
     pub publish: PublishArgs,
 
-    /// Distribution tag (defaults to `latest`, or `next` for prereleases)
-    #[arg(long, value_name = "TAG")]
+    /// Distribution tag (defaults to `latest`, or `next` for prereleases); not with
+    /// --dev: the registry tags a dev build `dev-<channel>` itself
+    #[arg(
+        long,
+        value_name = "TAG",
+        conflicts_with_all = ["dev", "channel", "dev_base", "build_number"]
+    )]
     pub tag: Option<String>,
 
     /// Publish this tarball, built earlier, byte for byte instead of running `npm pack`;
@@ -464,14 +585,21 @@ pub struct GenericPublishArgs {
     /// Package name: [<group>/]<name>, lower case
     pub name: String,
 
-    /// Version to publish (semver, e.g. 1.2.0 or 1.3.0-rc.1)
-    #[arg(id = "package_version", value_name = "VERSION")]
-    pub version: String,
+    /// Version to publish (semver, e.g. 1.2.0 or 1.3.0-rc.1). Leave it out with --dev,
+    /// which computes the version: every argument after the name is then a file
+    // With --dev clap still fills this slot with the first file; `positionals` puts it
+    // back in front of `files`.
+    #[arg(
+        id = "package_version",
+        value_name = "VERSION",
+        required_unless_present_any = ["dev", "channel"]
+    )]
+    pub version: Option<String>,
 
     /// Files to publish; each one is published under its file name
     #[arg(
         value_name = "FILE",
-        required_unless_present = "spec",
+        required_unless_present_any = ["spec", "dev", "channel"],
         conflicts_with = "spec"
     )]
     pub files: Vec<PathBuf>,
@@ -512,6 +640,45 @@ pub struct GenericPublishArgs {
 
     #[command(flatten)]
     pub oidc: OidcArgs,
+
+    #[command(flatten)]
+    pub dev: DevArgs,
+}
+
+#[cfg(feature = "generic")]
+impl GenericPublishArgs {
+    /// The version and the files given as positional arguments.
+    ///
+    /// Without `--dev` they are `<VERSION> [FILE]...`. With `--dev` (or `--channel`)
+    /// there is no version argument, so every positional argument is a file, also the
+    /// one clap parsed into the version slot; the version is `None`. A version given
+    /// out of habit is refused instead of being looked up as a file.
+    pub fn positionals(&self) -> anyhow::Result<(Option<&str>, Vec<PathBuf>)> {
+        if !self.dev.enabled() {
+            return Ok((self.version.as_deref(), self.files.clone()));
+        }
+        let mut files = Vec::with_capacity(self.files.len() + 1);
+        if let Some(first) = &self.version {
+            let path = PathBuf::from(first);
+            if semver::Version::parse(first).is_ok() && !path.exists() {
+                anyhow::bail!(
+                    "--dev computes the version, but the version {first} was given as well; \
+                     leave it out: sreg generic publish {} --dev <FILE>...",
+                    self.name
+                );
+            }
+            files.push(path);
+        }
+        files.extend(self.files.iter().cloned());
+        if self.spec.is_some() {
+            if !files.is_empty() {
+                anyhow::bail!("files are listed either as arguments or in --spec, not both");
+            }
+        } else if files.is_empty() {
+            anyhow::bail!("no files to publish: list them as arguments or pass --spec");
+        }
+        Ok((None, files))
+    }
 }
 
 /// Downloads the files of a generic package version. Without a token (no --token, an unset or
@@ -543,6 +710,11 @@ pub struct GenericGetArgs {
     /// With `latest` or a constraint: consider prerelease versions too
     #[arg(long)]
     pub prerelease: bool,
+
+    /// Download the newest dev build of this dev channel (e.g. main, pr-123) instead of
+    /// the latest release; only with `latest`. Needs a registry with Worker 0.7.0 or newer
+    #[arg(long, value_name = "CHANNEL", conflicts_with = "prerelease")]
+    pub channel: Option<String>,
 
     /// Fail unless the label filter selects exactly one file, and download that file
     #[arg(long)]
@@ -976,8 +1148,11 @@ mod tests {
         else {
             panic!("expected generic publish");
         };
-        assert_eq!(args.version, "1.0.0");
+        assert_eq!(args.version.as_deref(), Some("1.0.0"));
         assert_eq!(args.files, [PathBuf::from("a.zip"), PathBuf::from("b.zip")]);
+        let (version, files) = args.positionals().unwrap();
+        assert_eq!(version, Some("1.0.0"));
+        assert_eq!(files, [PathBuf::from("a.zip"), PathBuf::from("b.zip")]);
         assert_eq!(args.labels, ["os=linux"]);
         assert!(!args.no_append);
 
@@ -994,6 +1169,223 @@ mod tests {
             "sreg", "generic", "publish", "cli", "1.0.0", "--spec", "s.json"
         ])
         .is_ok());
+    }
+
+    #[cfg(feature = "generic")]
+    fn generic_publish(args: &[&str]) -> Result<GenericPublishArgs, clap::Error> {
+        let cli = Cli::try_parse_from([&["sreg", "generic", "publish"], args].concat())?;
+        match cli.command {
+            Command::Generic {
+                command: GenericCommand::Publish(args),
+            } => Ok(args),
+            _ => panic!("expected generic publish"),
+        }
+    }
+
+    #[cfg(feature = "generic")]
+    #[test]
+    fn generic_publish_dev_takes_no_version() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        // Wherever the flag stands, every argument after the name is a file.
+        for args in [
+            &["cli", "--dev", "a.zip", "b.zip"][..],
+            &["cli", "a.zip", "--dev", "b.zip"],
+            &["cli", "a.zip", "b.zip", "--dev"],
+            &["--dev", "cli", "a.zip", "b.zip"],
+            &["cli", "--channel", "main", "a.zip", "b.zip"],
+        ] {
+            let parsed = generic_publish(args).unwrap();
+            assert!(parsed.dev.enabled(), "{args:?}");
+            let (version, files) = parsed.positionals().unwrap();
+            assert_eq!(version, None, "{args:?}");
+            assert_eq!(files, paths(&["a.zip", "b.zip"]), "{args:?}");
+        }
+        let one = generic_publish(&["cli", "--dev", "a.zip"]).unwrap();
+        assert_eq!(one.positionals().unwrap().1, paths(&["a.zip"]));
+        let spec = generic_publish(&["cli", "--dev", "--spec", "s.json"]).unwrap();
+        assert_eq!(spec.positionals().unwrap(), (None, Vec::new()));
+
+        // A version given out of habit is not looked up as a file.
+        let habit = generic_publish(&["cli", "1.2.3", "a.zip", "--dev"]).unwrap();
+        let err = habit.positionals().unwrap_err().to_string();
+        assert!(err.contains("--dev computes the version"), "{err}");
+        let none = generic_publish(&["cli", "--dev"]).unwrap();
+        assert!(none.positionals().is_err());
+        let both = generic_publish(&["cli", "--dev", "a.zip", "--spec", "s.json"]).unwrap();
+        assert!(both.positionals().is_err());
+
+        // Without --dev nothing changes: the version is required.
+        assert!(generic_publish(&["cli"]).is_err());
+        assert!(generic_publish(&["cli", "--spec", "s.json"]).is_err());
+        let plain = generic_publish(&["cli", "1.2.3", "a.zip"]).unwrap();
+        assert!(!plain.dev.enabled());
+        assert!(plain.dev.options(None).unwrap().is_none());
+        assert_eq!(
+            plain.positionals().unwrap(),
+            (Some("1.2.3"), paths(&["a.zip"]))
+        );
+        // The other dev flags describe a dev build and do not start one.
+        let stray = generic_publish(&["cli", "1.2.3", "a.zip", "--dev-base", "1.0.0"]).unwrap();
+        assert!(stray.dev.options(None).is_err());
+    }
+
+    #[cfg(feature = "generic")]
+    #[test]
+    fn generic_get_channel_conflicts_with_prerelease() {
+        let cli =
+            Cli::try_parse_from(["sreg", "generic", "get", "cli", "--channel", "main"]).unwrap();
+        let Command::Generic {
+            command: GenericCommand::Get(args),
+        } = cli.command
+        else {
+            panic!("expected generic get");
+        };
+        assert_eq!(args.channel.as_deref(), Some("main"));
+        assert_eq!(args.version, "latest");
+        assert!(Cli::try_parse_from([
+            "sreg",
+            "generic",
+            "get",
+            "cli",
+            "--channel",
+            "main",
+            "--prerelease"
+        ])
+        .is_err());
+    }
+
+    #[cfg(all(
+        feature = "npm",
+        feature = "cargo",
+        feature = "nuget",
+        feature = "swift",
+        feature = "maven"
+    ))]
+    #[test]
+    fn dev_flags_are_shared_by_the_publish_commands() {
+        let commands: [&[&str]; 5] = [
+            &["npm", "publish"],
+            &["cargo", "publish"],
+            &["nuget", "publish"],
+            &["swift", "publish", "--scope", "acme"],
+            &["maven", "publish", "--from-dir", "out"],
+        ];
+        for command in commands {
+            let parse = |extra: &[&str]| Cli::try_parse_from([&["sreg"], command, extra].concat());
+            assert!(parse(&["--dev"]).is_ok(), "{command:?}");
+            assert!(parse(&["--channel", "main"]).is_ok(), "{command:?}");
+            assert!(
+                parse(&[
+                    "--dev",
+                    "--channel",
+                    "main",
+                    "--dev-base",
+                    "1.4.3",
+                    "--build-number",
+                    "7",
+                    "--tag-prefix",
+                    "sdk/v",
+                    "--dry-run",
+                ])
+                .is_ok(),
+                "{command:?}"
+            );
+            for dev in [
+                &["--dev"][..],
+                &["--channel", "main"],
+                &["--dev-base", "1.4.3"],
+                &["--build-number", "7"],
+            ] {
+                let args = [dev, &["--version", "1.2.3"]].concat();
+                assert!(parse(&args).is_err(), "{command:?} {dev:?}");
+            }
+        }
+        assert!(Cli::try_parse_from(["sreg", "npm", "publish", "--dev", "--tag", "beta"]).is_err());
+        assert!(
+            Cli::try_parse_from(["sreg", "npm", "publish", "--channel", "main", "--tag", "x"])
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "npm")]
+    #[test]
+    fn dev_options_carry_the_flags_and_the_tag_prefix() {
+        let cli = Cli::try_parse_from([
+            "sreg",
+            "npm",
+            "publish",
+            "--channel",
+            "nightly",
+            "--dev-base",
+            "2.0.0",
+            "--build-number",
+            "42",
+            "--tag-prefix",
+            "sdk/v",
+        ])
+        .unwrap();
+        let Command::Npm {
+            command: NpmCommand::Publish(args),
+        } = cli.command
+        else {
+            panic!("expected npm publish");
+        };
+        // --channel implies --dev.
+        assert!(!args.publish.dev.dev);
+        assert!(args.publish.dev.enabled());
+        let options = args
+            .publish
+            .dev
+            .options(args.publish.tag_prefix.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            options,
+            sreg_core::dev::DevOptions {
+                channel: Some("nightly".into()),
+                dev_base: Some("2.0.0".into()),
+                build_number: Some("42".into()),
+                tag_prefix: Some("sdk/v".into()),
+            }
+        );
+
+        let cli = Cli::try_parse_from(["sreg", "npm", "publish", "--build-number", "42"]).unwrap();
+        let Command::Npm {
+            command: NpmCommand::Publish(args),
+        } = cli.command
+        else {
+            panic!("expected npm publish");
+        };
+        assert!(args.publish.dev.options(None).is_err());
+    }
+
+    #[test]
+    fn dev_version_parses_its_flags() {
+        let cli = Cli::try_parse_from([
+            "sreg",
+            "dev-version",
+            "--channel",
+            "main",
+            "--dev-base",
+            "1.4.3",
+            "--build-number",
+            "7",
+            "--tag-prefix",
+            "sdk/v",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(cli.command.name(), "dev-version");
+        assert!(cli.global.json);
+        let Command::DevVersion(args) = cli.command else {
+            panic!("expected dev-version");
+        };
+        assert_eq!(args.channel.as_deref(), Some("main"));
+        assert_eq!(args.dev_base.as_deref(), Some("1.4.3"));
+        assert_eq!(args.build_number.as_deref(), Some("7"));
+        assert_eq!(args.tag_prefix.as_deref(), Some("sdk/v"));
+        assert!(Cli::try_parse_from(["sreg", "dev-version"]).is_ok());
+        assert!(Cli::try_parse_from(["sreg", "dev-version", "--dev"]).is_err());
     }
 
     #[cfg(feature = "generic")]

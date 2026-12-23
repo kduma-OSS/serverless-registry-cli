@@ -379,6 +379,11 @@ mod tests {
     #[test]
     fn versions_are_semver_without_a_prefix() {
         assert!(validate_version("1.2.3").is_ok());
+        // A dev build.
+        assert!(
+            validate_version("1.4.3-alpha.0.b-feature-login-3de6205b.20261223101502.g3f2a1bc")
+                .is_ok()
+        );
         assert!(validate_version("2.0.0-beta.1+build.5").is_ok());
         for version in ["v1.2.3", "1.2", "1", "latest", ""] {
             assert!(validate_version(version).is_err(), "{version}");

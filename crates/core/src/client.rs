@@ -23,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use url::Url;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, WorkerFeature};
 use crate::models::{
     AddSecretRequest, AddSecretResponse, CreateCredentialRequest, CreateCredentialResponse,
     Credential, CredentialList, DeleteCredentialResponse, DeletePackageResponse,
@@ -64,6 +64,9 @@ pub struct GenericQuery<'a> {
     pub labels: &'a [(String, String)],
     /// `channel=prerelease`: `latest` considers prerelease versions too.
     pub prerelease: bool,
+    /// `channel=<dev channel>`: `latest` is the newest dev build of that dev channel
+    /// instead of the latest release. Not combined with `prerelease` or `constraint`.
+    pub channel: Option<&'a str>,
     /// `version=<constraint>`: `latest` is the highest version satisfying this semver
     /// range (npm syntax, e.g. `^1.2`, `>=1 <2`, `1.x`).
     pub constraint: Option<&'a str>,
@@ -84,6 +87,8 @@ impl GenericQuery<'_> {
             }
             if self.prerelease {
                 query.append_pair("channel", "prerelease");
+            } else if let Some(channel) = self.channel {
+                query.append_pair("channel", channel);
             }
             if self.include_yanked {
                 query.append_pair("include", "yanked");
@@ -533,6 +538,24 @@ impl Client {
         }
     }
 
+    /// Fails with [`Error::WorkerTooOld`] unless the Worker, by the version it reports in
+    /// `GET /api/v1/version`, has `feature`.
+    ///
+    /// For features an older Worker would not refuse but silently ignore, such as the
+    /// `dev` field of `publish/init`. The endpoint is anonymous, so this works on a
+    /// client without a token.
+    pub async fn require_feature(&self, feature: WorkerFeature) -> Result<()> {
+        let info = self.version().await?;
+        if feature.supported_by(&info.version) {
+            Ok(())
+        } else {
+            Err(Error::WorkerTooOld {
+                version: info.version,
+                feature,
+            })
+        }
+    }
+
     /// Asks `GET /api/v1/version` (once) whether the Worker serves `/api/v2`.
     async fn explain_v2_not_found(&self, original: Error) -> Error {
         match self.version().await {
@@ -546,6 +569,7 @@ impl Client {
                 } else {
                     Error::WorkerTooOld {
                         version: info.version,
+                        feature: WorkerFeature::GrantManagement,
                     }
                 }
             }

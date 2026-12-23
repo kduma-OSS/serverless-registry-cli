@@ -160,6 +160,51 @@ async fn publishes_through_init_put_and_commit() {
 }
 
 #[tokio::test]
+async fn a_dev_build_is_declared_with_the_dev_field() {
+    let f = fixture().await;
+    let dev = sreg_core::models::DevInit {
+        channel: "main".into(),
+        sha: "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4".into(),
+        git_ref: Some("refs/heads/main".into()),
+        repository: Some("acme/sdk".into()),
+        run_id: None,
+        run_attempt: None,
+    };
+    Mock::given(method("POST"))
+        .and(path("/api/v1/publish/init"))
+        .respond_with(init_response(&f.server, "upload-1-abcdefghij", TEN_MINUTES))
+        .expect(1)
+        .mount(&f.server)
+        .await;
+
+    publish(
+        &f.client,
+        &f.package,
+        PublishOptions {
+            dry_run: true,
+            dev: Some(dev),
+            ..PublishOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let requests = f.server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["dev"],
+        json!({
+            "channel": "main",
+            "sha": "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4",
+            "ref": "refs/heads/main",
+            "repository": "acme/sdk"
+        })
+    );
+    assert!(body.get("tag").is_none());
+    assert!(body.get("append").is_none());
+}
+
+#[tokio::test]
 async fn dry_run_stops_after_init() {
     let f = fixture().await;
     Mock::given(method("POST"))
