@@ -172,6 +172,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
             OciCommand::Tag(args) => oci::tag(global, &out, args).await,
             OciCommand::Untag(args) => oci::untag(global, &out, args).await,
             OciCommand::Gc(args) => oci::gc(global, &out, args).await,
+            OciCommand::Prune(args) => oci::prune(global, &out, args).await,
         },
         #[cfg(feature = "generic")]
         Command::Generic {

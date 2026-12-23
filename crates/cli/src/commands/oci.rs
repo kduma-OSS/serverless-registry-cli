@@ -9,7 +9,7 @@ use sreg_eco_oci::name::{
     check_syntax, is_digest, untagged_digest, validate_repository, validate_tag,
 };
 
-use crate::cli::{GlobalArgs, OciGcArgs, OciTagArgs, OciUntagArgs, TagHolderArgs};
+use crate::cli::{GlobalArgs, OciGcArgs, OciPruneArgs, OciTagArgs, OciUntagArgs, TagHolderArgs};
 use crate::commands::publish::client;
 use crate::context;
 use crate::output::Output;
@@ -132,6 +132,56 @@ pub async fn gc(global: &GlobalArgs, out: &Output, args: &OciGcArgs) -> anyhow::
                 total.scanned, total.name, total.candidates, total.deleted
             );
         }
+    })
+}
+
+pub async fn prune(global: &GlobalArgs, out: &Output, args: &OciPruneArgs) -> anyhow::Result<()> {
+    let repo = &args.repo;
+    validate_repository(repo)?;
+    let client = context::client_with(global, args.oidc, args.oidc_project.as_deref()).await?;
+    let mut count = 0;
+    let result = client
+        .prune(repo, args.older_than_days, args.dry_run, |step| {
+            count += step.deleted_versions.len();
+            if !out.is_json() {
+                let verb = if step.dry_run {
+                    "Would delete"
+                } else {
+                    "Deleted"
+                };
+                for version in &step.deleted_versions {
+                    println!("{verb} {version}");
+                }
+            }
+        })
+        .await;
+    let total = result.map_err(|err| {
+        let missing = matches!(err, Error::Api { status: 404, .. });
+        let err = anyhow::Error::new(err);
+        if count > 0 && !args.dry_run {
+            err.context(format!(
+                "failed to prune {repo} after deleting {count} version(s); run the command again \
+                 to continue"
+            ))
+        } else if missing {
+            err.context(format!(
+                "failed to prune {repo}: it does not exist, or the registry is too old to prune"
+            ))
+        } else {
+            err.context(format!("failed to prune {repo}"))
+        }
+    })?;
+    out.emit(&total, || {
+        println!(
+            "{} {count} untagged version(s) of {} published at least {} day(s) ago.",
+            if total.dry_run {
+                "Dry run: would delete"
+            } else {
+                "Deleted"
+            },
+            total.name,
+            total.older_than_days
+        );
     })
 }
 

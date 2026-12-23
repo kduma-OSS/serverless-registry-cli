@@ -702,6 +702,38 @@ pub struct GcResponse {
     pub cursor: Option<String>,
 }
 
+/// `POST /api/v1/packages/oci/<name>/prune` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneRequest {
+    /// Minimum age in days; `None` for the setting of the registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_than_days: Option<u32>,
+    /// Report what would be deleted and delete nothing.
+    pub dry_run: bool,
+    /// Where the previous step stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `POST /api/v1/packages/oci/<name>/prune`: one step, or the sum of all steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneResponse {
+    /// Always `oci`.
+    pub eco: AnyEcosystem,
+    /// Repository name.
+    pub name: String,
+    /// Whether nothing was deleted.
+    pub dry_run: bool,
+    /// The minimum age in days that was used.
+    pub older_than_days: u32,
+    /// Names of the versions deleted (a dry run: that would be), without their referrers.
+    pub deleted_versions: Vec<String>,
+    /// Where the next step continues; `None` when nothing is left.
+    pub cursor: Option<String>,
+}
+
 /// A file in the generic feed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenericFeedFile {

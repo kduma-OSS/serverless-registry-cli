@@ -194,6 +194,10 @@ impl Command {
             Command::Oci {
                 command: OciCommand::Gc(_),
             } => "oci gc",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Prune(_),
+            } => "oci prune",
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
             Command::Unyank(_) => "unyank",
@@ -485,6 +489,9 @@ pub enum OciCommand {
 
     /// Scan a repository for unreferenced data and collect it (admin role)
     Gc(OciGcArgs),
+
+    /// Delete old untagged versions of a repository that no manual tag points at
+    Prune(OciPruneArgs),
 }
 
 /// Publishes an image, or another OCI artifact, from an OCI layout or another registry
@@ -668,6 +675,35 @@ pub struct OciGcArgs {
     pub repo: String,
 
     /// Report what a run would do and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    // No --login: a browser login never approves this operation (docs/api.md 2.6).
+    /// Authenticate with a GitHub Actions OIDC token instead of REGISTRY_TOKEN
+    #[arg(long)]
+    pub oidc: bool,
+
+    /// Project the OIDC token is issued for (requires --oidc)
+    #[arg(long, value_name = "PROJECT", requires = "oidc")]
+    pub oidc_project: Option<String>,
+}
+
+/// Deletes the untagged versions of one repository that no manual tag points at, once they are
+/// old enough, with what is attached to them. Versions with a name are never pruned. Needs the
+/// `delete` role with a grant for all versions of the repository, or `admin`.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciPruneArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Delete only versions published at least this many days ago; 0 takes every age
+    /// (default: the retention period of the registry, OCI_UNTAGGED_RETENTION_DAYS; without
+    /// one, this option is needed)
+    #[arg(long, value_name = "N")]
+    pub older_than_days: Option<u32>,
+
+    /// List what would be deleted and delete nothing
     #[arg(long)]
     pub dry_run: bool,
 

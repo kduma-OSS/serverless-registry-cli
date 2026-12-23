@@ -1,4 +1,4 @@
-//! `sreg oci tag`, `untag` and `gc` against a mock registry.
+//! `sreg oci tag`, `untag`, `gc` and `prune` against a mock registry.
 
 #![cfg(feature = "oci")]
 
@@ -145,6 +145,12 @@ async fn names_that_cannot_be_tags_are_refused_locally() {
         ),
         (&["untag", "acme/api", "1.4"], "computes this tag"),
         (&["gc", "acme/api", "--login"], "unexpected argument"),
+        (&["prune", "acme/api", "--login"], "unexpected argument"),
+        (&["prune", "Acme"], "invalid repository name"),
+        (
+            &["prune", "acme/api", "--older-than-days", "-1"],
+            "unexpected argument",
+        ),
     ] {
         sreg(&server, &[&["oci"], args].concat())
             .await
@@ -235,4 +241,108 @@ async fn gc_follows_the_cursor_and_adds_the_steps_up() {
             })
         );
     }
+}
+
+const PRUNED: [&str; 3] = [
+    "untagged-sha256-aa",
+    "untagged-sha256-bb",
+    "untagged-sha256-cc",
+];
+
+fn prune_answer(dry_run: bool, versions: &[&str], cursor: Option<&str>) -> Value {
+    json!({
+        "eco": "oci", "name": "acme/api", "dryRun": dry_run, "olderThanDays": 30,
+        "deletedVersions": versions, "cursor": cursor
+    })
+}
+
+async fn on_prune(server: &MockServer, request: Value, answer: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path(format!("{REPOSITORY}/prune")))
+        .and(body_json(request))
+        .respond_with(answer)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prune_follows_the_cursor_and_lists_every_version() {
+    for dry_run in [false, true] {
+        let server = MockServer::start().await;
+        // The second step finds nothing, although there is a third one.
+        for (cursor, versions, next) in [
+            (None, &PRUNED[..2], Some("a%22b")),
+            (Some("a%22b"), &[], Some("c")),
+            (Some("c"), &PRUNED[2..], None),
+        ] {
+            let mut request = json!({ "olderThanDays": 30, "dryRun": dry_run });
+            if let Some(cursor) = cursor {
+                request["cursor"] = json!(cursor);
+            }
+            let answer = json(200, prune_answer(dry_run, versions, next));
+            on_prune(&server, request, answer).await;
+        }
+
+        let mut args = vec!["oci", "prune", "acme/api", "--older-than-days", "30"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let (line, sum) = if dry_run {
+            ("Would delete", "Dry run: would delete")
+        } else {
+            ("Deleted", "Deleted")
+        };
+        let mut expected: String = PRUNED.map(|name| format!("{line} {name}\n")).concat();
+        expected +=
+            &format!("{sum} 3 untagged version(s) of acme/api published at least 30 day(s) ago.\n");
+        sreg(&server, &args).await.success().stdout(expected);
+
+        args.push("--json");
+        let assert = sreg(&server, &args).await.success();
+        assert_eq!(stdout_json(&assert), prune_answer(dry_run, &PRUNED, None));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prune_leaves_the_period_to_the_registry() {
+    let server = MockServer::start().await;
+    let request = json!({ "dryRun": false });
+    on_prune(&server, request, json(200, prune_answer(false, &[], None))).await;
+    sreg(&server, &["oci", "prune", "acme/api"])
+        .await
+        .success()
+        .stdout(predicate::str::contains("Deleted 0 untagged version(s)"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prune_errors_say_what_happened() {
+    for (status, code, expected) in [
+        (400, "invalid_request", "`olderThanDays` is needed."),
+        (403, "forbidden", "failed to prune acme/api"),
+        (404, "not_found", "too old to prune"),
+    ] {
+        let server = MockServer::start().await;
+        let answer = error(status, code, "`olderThanDays` is needed.");
+        on_prune(&server, json!({ "dryRun": false }), answer).await;
+        sreg(&server, &["oci", "prune", "acme/api"])
+            .await
+            .code(1)
+            .stderr(predicate::str::contains(expected));
+    }
+
+    let server = MockServer::start().await;
+    let first = json(200, prune_answer(false, &PRUNED[..2], Some("c")));
+    on_prune(&server, json!({ "dryRun": false }), first).await;
+    let second = json!({ "dryRun": false, "cursor": "c" });
+    on_prune(
+        &server,
+        second,
+        error(403, "forbidden", "No longer allowed."),
+    )
+    .await;
+    sreg(&server, &["oci", "prune", "acme/api"])
+        .await
+        .code(1)
+        .stdout(predicate::str::contains("Deleted untagged-sha256-bb"))
+        .stderr(predicate::str::contains("after deleting 2 version(s)"));
 }

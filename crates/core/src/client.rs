@@ -29,9 +29,9 @@ use crate::models::{
     Credential, CredentialList, DeleteCredentialResponse, DeletePackageResponse, DeleteTagResponse,
     DeleteVersionResponse, ErrorBody, ExpireSecretRequest, ExpireSecretResponse, GcRequest,
     GcResponse, GenericAmbiguousBody, GenericFeedVersion, Grant, PackageEntry, PackageList,
-    PublishCommitRequest, PublishCommitResponse, PublishInitRequest, PublishInitResponse,
-    ReindexResponse, SetTagRequest, SetTagResponse, UpdateCredentialRequest, UpdateGrantsRequest,
-    UpdateSecretRequest, VersionInfo, Whoami, YankResponse,
+    PruneRequest, PruneResponse, PublishCommitRequest, PublishCommitResponse, PublishInitRequest,
+    PublishInitResponse, ReindexResponse, SetTagRequest, SetTagResponse, UpdateCredentialRequest,
+    UpdateGrantsRequest, UpdateSecretRequest, VersionInfo, Whoami, YankResponse,
 };
 use crate::packager::Ecosystem;
 use crate::retry::{is_retryable, RetryPolicy};
@@ -491,6 +491,38 @@ impl Client {
             }
             request.cursor.clone_from(&sum.cursor);
             total = Some(sum);
+        }
+    }
+
+    /// `POST /api/v1/packages/oci/<name>/prune`: deletes the untagged versions no manual tag
+    /// points at, published at least `older_than_days` ago (default: the setting of the
+    /// registry). Follows the cursor to the end and returns the versions of all steps;
+    /// `progress` gets every step by itself.
+    pub async fn prune(
+        &self,
+        name: &str,
+        older_than_days: Option<u32>,
+        dry_run: bool,
+        mut progress: impl FnMut(&PruneResponse),
+    ) -> Result<PruneResponse> {
+        let path = ["packages", "oci", name, "prune"];
+        let mut request = PruneRequest {
+            older_than_days,
+            dry_run,
+            cursor: None,
+        };
+        let mut versions = Vec::new();
+        loop {
+            let body = serde_json::to_value(&request)?;
+            let mut step: PruneResponse =
+                self.change(Method::POST, &path, Some(body), None).await?;
+            progress(&step);
+            versions.append(&mut step.deleted_versions);
+            if step.cursor.is_none() {
+                step.deleted_versions = versions;
+                return Ok(step);
+            }
+            request.cursor = step.cursor;
         }
     }
 
