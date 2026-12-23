@@ -338,6 +338,11 @@ mod tests {
     #[test]
     fn versions_are_semver() {
         assert!(validate_version("1.2.3-rc.1").is_ok());
+        // A dev build.
+        assert!(
+            validate_version("1.4.3-alpha.0.b-feature-login-3de6205b.20261223101502.g3f2a1bc")
+                .is_ok()
+        );
         assert!(validate_version("v1.2.3").is_err());
         assert!(validate_version("1.2").is_err());
     }

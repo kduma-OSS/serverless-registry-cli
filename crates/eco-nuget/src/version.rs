@@ -92,6 +92,8 @@ mod tests {
             "2.0.0-beta.1",
             "2.0.0-Beta-2",
             "1.0.0+git.abc",
+            // A dev build.
+            "1.4.3-alpha.0.b-feature-login-3de6205b.20261223101502.g3f2a1bc",
         ] {
             assert!(validate_version(version).is_ok(), "{version}");
         }

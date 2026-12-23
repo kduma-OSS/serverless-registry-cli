@@ -296,7 +296,13 @@ mod tests {
 
     #[test]
     fn validates_versions() {
-        for valid in ["1.0.0", "0.1.0-beta.1", "2.0.0-rc2"] {
+        for valid in [
+            "1.0.0",
+            "0.1.0-beta.1",
+            "2.0.0-rc2",
+            // A dev build.
+            "1.4.3-alpha.0.b-feature-login-3de6205b.20261223101502.g3f2a1bc",
+        ] {
             assert!(validate_version(valid).is_ok(), "{valid}");
         }
         for invalid in ["v1.0.0", "1.0", "1.0.0+build.1", "latest"] {

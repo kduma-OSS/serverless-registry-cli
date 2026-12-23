@@ -2,6 +2,7 @@
 
 mod admin;
 mod auth;
+mod dev;
 #[cfg(feature = "generic")]
 mod generic;
 mod login;
@@ -51,10 +52,20 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Unyank(args) => admin::unyank(global, &out, args).await,
         Command::Delete(args) => admin::delete(global, &out, args).await,
         Command::Login(args) => login::run(global, &out, args).await,
+        Command::DevVersion(args) => dev::run(&out, args),
         #[cfg(feature = "composer")]
         Command::Composer {
             command: ComposerCommand::Publish(args),
         } => {
+            // The registry does not accept Composer dev builds yet; say so before the
+            // project is archived or the registry is contacted.
+            if args.publish.dev.enabled() {
+                anyhow::bail!(
+                    "dev builds are not supported yet for Composer: Composer versions cannot \
+                     have the dev build form, so --dev works with npm, cargo, nuget, generic, \
+                     swift and maven only"
+                );
+            }
             let packager = sreg_eco_composer::ComposerPackager::new();
             if let Some(archive) = &args.archive {
                 return publish::run_archive(global, &out, &packager, &args.publish, archive, None)

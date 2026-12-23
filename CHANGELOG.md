@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Dev builds: `--dev` on `sreg npm|cargo|nuget|swift|maven|generic publish` publishes a
+  build of the commit on `HEAD` under the computed version
+  `<base>-alpha.0.<channel>.<number>.g<sha>` and sends the `dev` field of `publish/init`
+  (channel, commit and, in GitHub Actions, ref, repository and run). `--channel <c>`
+  (implies `--dev`), `--dev-base <x.y.z>` and `--build-number <n>` override the channel
+  (default: from `GITHUB_REF` or the current branch), the base (default: `0.0.0` for a pull
+  request, otherwise the next patch after the highest release tag reachable from `HEAD`)
+  and the build number (default: the commit time of `HEAD`). `--dev` conflicts with
+  `--version` and, for npm, with `--tag`; a shallow clone needs `fetch-depth: 0` or
+  `--dev-base`; `sreg composer publish --dev` is refused, as the registry does not accept
+  Composer dev builds yet. With `--json` the publish output carries the `channel`.
+- `sreg dev-version` prints the version `publish --dev` would publish, without contacting a
+  registry (`--json`: `version`, `channel`, `base`, `number`, `sha`), for Maven builds and
+  prebuilt archives that need the version before they are built.
+- `sreg generic publish <name> --dev <file>...` takes no version argument and does not
+  append; `sreg generic get <name> --channel <c>` downloads the newest dev build of a dev
+  channel (`channel=<c>` on the feed request, also with `--sole`).
+- Dev builds need a registry with Worker 0.7.0 or newer: `sreg` asks `GET /api/v1/version`
+  before packaging and refuses an older Worker (exit code `1`), which would ignore the
+  request. `Error::WorkerTooOld` now names the feature (`WorkerFeature`), with the message
+  for grant management unchanged.
+- `sreg-core`: the `dev` module (`is_valid_channel`, `channel_from_ref`,
+  `parse_dev_version`, `format_dev_version`, `next_patch`, `DevBuild`), tested on the
+  vectors shared with the Worker; `Git::head_sha`, `head_commit_time`, `current_branch`,
+  `is_shallow` and `reachable_release_versions`; `PublishInitRequest.dev` (`DevInit`),
+  `PublishOptions.dev`, `GenericQuery.channel`, `GenericFeedVersion.build` and
+  `Client::require_feature`.
+
 ### Changed
 
 - Documentation: `docs/spec.md` and `docs/api.md` synced with the registry (the publication

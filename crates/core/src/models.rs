@@ -383,6 +383,33 @@ pub struct PublishInitRequest {
     /// requires a new version. Omitted for the other ecosystems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append: Option<bool>,
+    /// Publishes a dev build (`docs/api.md`, 6.4.2): required for a dev build version,
+    /// refused for any other. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<DevInit>,
+}
+
+/// The `dev` field of `publish/init`: the dev channel and commit of a dev build and where
+/// it was built (`docs/api.md`, 6.4.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevInit {
+    /// The dev channel; must be the channel of the version.
+    pub channel: String,
+    /// The commit: 40 lower-case hex characters, starting with the 7 of the version.
+    pub sha: String,
+    /// The git ref, e.g. `refs/heads/main`.
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    /// `owner/repo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The id of the CI run: decimal digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The attempt of the CI run: decimal digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_attempt: Option<String>,
 }
 
 /// Upload instructions for one file in the `init` response.
@@ -606,6 +633,11 @@ pub struct GenericFeedVersion {
     /// Free-form metadata of the version.
     #[serde(default)]
     pub meta: serde_json::Value,
+    /// Where a dev build was built (`{ channel, sha, number, ref?, repository?, runId?,
+    /// runAttempt?, event?, verified }`); absent on any other version. Passed through as
+    /// the registry sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<serde_json::Value>,
     /// Files matching the requested labels.
     pub files: Vec<GenericFeedFile>,
 }
@@ -1413,6 +1445,7 @@ mod tests {
             manifest: json!({ "name": "@acme/sdk", "version": "2.3.1" }),
             tag: None,
             append: None,
+            dev: None,
         };
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(value["eco"], "npm");
@@ -1422,6 +1455,52 @@ mod tests {
         );
         assert!(value.get("tag").is_none());
         assert!(value.get("append").is_none());
+        assert!(value.get("dev").is_none());
+    }
+
+    #[test]
+    fn dev_init_request_matches_contract() {
+        let version = "1.4.3-alpha.0.main.20261223101502.g3f2a1bc";
+        let mut request = PublishInitRequest {
+            eco: Ecosystem::Npm,
+            name: "@acme/sdk".into(),
+            version: version.into(),
+            files: Vec::new(),
+            manifest: json!({ "name": "@acme/sdk", "version": version }),
+            tag: None,
+            append: None,
+            dev: Some(DevInit {
+                channel: "main".into(),
+                sha: "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4".into(),
+                git_ref: Some("refs/heads/main".into()),
+                repository: Some("acme/sdk".into()),
+                run_id: Some("12345678901".into()),
+                run_attempt: Some("1".into()),
+            }),
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            value["dev"],
+            json!({
+                "channel": "main",
+                "sha": "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4",
+                "ref": "refs/heads/main",
+                "repository": "acme/sdk",
+                "runId": "12345678901",
+                "runAttempt": "1"
+            })
+        );
+        assert!(value.get("tag").is_none());
+
+        request.dev = Some(DevInit {
+            channel: "pr-7".into(),
+            sha: "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4".into(),
+            ..DevInit::default()
+        });
+        assert_eq!(
+            serde_json::to_value(&request).unwrap()["dev"],
+            json!({ "channel": "pr-7", "sha": "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4" })
+        );
     }
 
     #[test]
@@ -1440,6 +1519,7 @@ mod tests {
             manifest: json!({}),
             tag: None,
             append: Some(true),
+            dev: None,
         };
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(value["files"][0]["labels"], json!({ "os": "linux" }));

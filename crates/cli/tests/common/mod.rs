@@ -11,6 +11,77 @@ use wiremock::{MockServer, ResponseTemplate};
 
 pub const TOKEN: &str = "root:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e";
 
+/// The variables of GitHub Actions a dev build reads; cleared for every `sreg` run, since
+/// the tests themselves run in GitHub Actions.
+pub const GITHUB_VARIABLES: [&str; 5] = [
+    "GITHUB_REF",
+    "GITHUB_SHA",
+    "GITHUB_REPOSITORY",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+];
+
+/// The committer time of the commits [`git`] makes, and the build number it gives.
+pub const COMMIT_DATE: &str = "2026-12-23T10:15:02Z";
+pub const BUILD_NUMBER: &str = "20261223101502";
+
+/// Runs `git` in `dir` with a fixed identity and commit time, and returns its stdout.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let mut command = std::process::Command::new("git");
+    command
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_COMMITTER_DATE", COMMIT_DATE)
+        .env("GIT_AUTHOR_DATE", COMMIT_DATE);
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Makes `dir` a git repository on the branch `main` with everything in it committed,
+/// and returns the commit.
+pub fn git_repo(dir: &Path) -> String {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// Answers `GET /api/v1/version` on `server` as a Worker of `version`.
+pub async fn mount_version(server: &MockServer, version: &str) {
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/api/v1/version"))
+        .respond_with(json(
+            200,
+            serde_json::json!({
+                "version": version,
+                "minClientVersion": "0.1.0",
+                "schemaVersion": 7,
+                "apiVersions": ["v1", "v2"]
+            }),
+        ))
+        .mount(server)
+        .await;
+}
+
+/// Like [`sreg`], run in the directory `dir` with extra environment variables.
+pub async fn sreg_in_with(
+    server: &MockServer,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Assert {
+    run(server, Some(dir), args, env).await
+}
+
 /// Runs `sreg` with `args` against `server` (as `REGISTRY_URL`) with [`TOKEN`].
 pub async fn sreg(server: &MockServer, args: &[&str]) -> Assert {
     sreg_with(server, args, &[]).await
@@ -47,6 +118,10 @@ async fn run(
             .env("REGISTRY_TOKEN", TOKEN)
             .env_remove("ACTIONS_ID_TOKEN_REQUEST_URL")
             .env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+        // CI sets these; a dev build reads them.
+        for name in GITHUB_VARIABLES {
+            command.env_remove(name);
+        }
         for (name, value) in env {
             command.env(name, value);
         }

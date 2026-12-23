@@ -118,6 +118,51 @@ async fn feed_request_carries_labels_and_channel() {
 }
 
 #[tokio::test]
+async fn feed_request_carries_the_dev_channel() {
+    let server = MockServer::start().await;
+    let version = "1.4.3-alpha.0.main.20261223101502.g3f2a1bc";
+    Mock::given(method("GET"))
+        .and(path("/generic/tools%2Fcli/latest"))
+        .and(query_param("channel", "main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "tools/cli",
+            "version": version,
+            "published": "2026-12-23T10:16:00Z",
+            "yanked": false,
+            "meta": {},
+            "build": {
+                "channel": "main", "sha": "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4",
+                "number": "20261223101502", "ref": "refs/heads/main", "verified": true
+            },
+            "files": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let query = GenericQuery {
+        channel: Some("main"),
+        ..GenericQuery::default()
+    };
+    let entry = client(&server)
+        .generic_version("tools/cli", "latest", &query)
+        .await
+        .unwrap();
+    assert_eq!(entry.version, version);
+    assert_eq!(entry.build.as_ref().unwrap()["channel"], "main");
+    // The build is passed on as the registry sent it.
+    assert_eq!(
+        serde_json::to_value(&entry).unwrap()["build"]["ref"],
+        "refs/heads/main"
+    );
+
+    let url = client(&server)
+        .generic_sole_url("tools/cli", "latest", &query)
+        .unwrap();
+    assert_eq!(url.query(), Some("channel=main"));
+}
+
+#[tokio::test]
 async fn feed_request_carries_the_version_constraint() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

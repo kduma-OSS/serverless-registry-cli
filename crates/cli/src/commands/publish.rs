@@ -25,6 +25,15 @@ use sreg_core::{PackageOptions, Packager};
 ))]
 use crate::cli::PublishArgs;
 use crate::cli::{GlobalArgs, OidcArgs};
+#[cfg(any(
+    feature = "composer",
+    feature = "npm",
+    feature = "cargo",
+    feature = "nuget",
+    feature = "swift",
+    feature = "maven"
+))]
+use crate::commands::dev;
 use crate::context;
 use crate::output::{table, Output};
 
@@ -57,12 +66,36 @@ pub async fn run_packager(
             })
         })
         .collect::<anyhow::Result<Vec<String>>>()?;
-    let opts = PackageOptions {
-        path: path.to_path_buf(),
-        version: args.version.clone(),
-        tag_prefix: args.tag_prefix.clone(),
-        tag: tag.clone(),
-        extra_args,
+    // A dev build is worked out, and the registry asked whether it knows dev builds,
+    // before anything is packaged. Maven's `path` is the repository the build deployed
+    // to, not the project, so its commit is the one of the current directory, where the
+    // packager looks for the release tag as well.
+    let git_dir = if eco == Ecosystem::Maven {
+        std::path::Path::new(".")
+    } else {
+        path
+    };
+    let dev = match args.dev.options(args.tag_prefix.as_deref())? {
+        Some(opts) => Some(dev::prepare(global, &opts, git_dir).await?),
+        None => None,
+    };
+    // With a dev build the packager gets the computed version alone: --tag-prefix only
+    // chose the release tags its base follows.
+    let opts = match &dev {
+        Some(dev) => PackageOptions {
+            path: path.to_path_buf(),
+            version: Some(dev.build.version.clone()),
+            tag_prefix: None,
+            tag: tag.clone(),
+            extra_args,
+        },
+        None => PackageOptions {
+            path: path.to_path_buf(),
+            version: args.version.clone(),
+            tag_prefix: args.tag_prefix.clone(),
+            tag: tag.clone(),
+            extra_args,
+        },
     };
     let package = packager.package(&opts).with_context(|| {
         let dir = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -72,10 +105,22 @@ pub async fn run_packager(
     for note in &package.notes {
         eprintln!("note: {note}");
     }
+    if let Some(dev) = &dev {
+        if package.version != dev.build.version {
+            anyhow::bail!(
+                "the {eco} package was built as {} {}, but the dev build is {}; nothing was \
+                 published",
+                package.name,
+                package.version,
+                dev.build.version
+            );
+        }
+    }
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag,
         append: None,
+        dev: dev.map(|dev| dev.init),
     };
     publish_package(
         global,
@@ -109,6 +154,12 @@ pub async fn run_archive(
     use anyhow::Context;
 
     let eco = packager.ecosystem();
+    // The archive is not rewritten, so with --dev it must have been built with the dev
+    // build version already; the commit is the one of the current directory.
+    let dev = match args.dev.options(args.tag_prefix.as_deref())? {
+        Some(opts) => Some(dev::prepare(global, &opts, std::path::Path::new(".")).await?),
+        None => None,
+    };
     let opts = sreg_core::ArchiveOptions {
         path: archive.to_path_buf(),
         version: args.version.clone(),
@@ -119,10 +170,25 @@ pub async fn run_archive(
     for note in &package.notes {
         eprintln!("note: {note}");
     }
+    if let Some(dev) = &dev {
+        if package.version != dev.build.version {
+            anyhow::bail!(
+                "the archive {} contains {} {}, but the dev build of HEAD is {}: an archive \
+                 is published as it is, so build it with that version (`sreg dev-version` \
+                 prints it; pass the same --channel, --dev-base, --build-number and \
+                 --tag-prefix to both commands)",
+                archive.display(),
+                package.name,
+                package.version,
+                dev.build.version
+            );
+        }
+    }
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag,
         append: None,
+        dev: dev.map(|dev| dev.init),
     };
     publish_package(
         global,
@@ -162,6 +228,8 @@ pub async fn publish_package(
     } else {
         context::client_with(global, oidc.oidc, oidc.project.as_deref()).await?
     };
+    // The dev channel of a dev build, reported with the result.
+    let channel = options.dev.as_ref().map(|dev| dev.channel.clone());
     let outcome = match publish(&client, package, options).await {
         Ok(outcome) => outcome,
         Err(err @ (Error::VersionExists | Error::FileExists { .. })) if skip_existing => {
@@ -171,6 +239,7 @@ pub async fn publish_package(
                 eco: package.eco,
                 name: package.name.clone(),
                 version: package.version.clone(),
+                channel,
             };
             return out.emit(&report, || {
                 println!(
@@ -189,13 +258,26 @@ pub async fn publish_package(
 
     match outcome {
         PublishOutcome::DryRun { init } => {
-            let report = DryRunReport::new(package, init.upload_id, init.expires);
+            let report = DryRunReport::new(package, init.upload_id, init.expires, channel);
             out.emit(&report, || print_dry_run(&report))
         }
         PublishOutcome::Published { response } => {
-            out.emit(&response, || print_published(&response))
+            let report = PublishedReport {
+                response: &response,
+                channel,
+            };
+            out.emit(&report, || print_published(&response))
         }
     }
+}
+
+/// `--json` output of a publish: the `commit` response, and the dev channel of a dev build.
+#[derive(Serialize)]
+struct PublishedReport<'a> {
+    #[serde(flatten)]
+    response: &'a PublishCommitResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
 }
 
 /// `--skip-existing --json` output when the version is already published.
@@ -205,6 +287,8 @@ struct SkippedReport {
     eco: Ecosystem,
     name: String,
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
 }
 
 /// `--dry-run --json` output. The presigned URLs are deliberately left out.
@@ -215,6 +299,8 @@ struct DryRunReport {
     eco: Ecosystem,
     name: String,
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
     upload_id: String,
     expires: String,
     files: Vec<DryRunFile>,
@@ -232,12 +318,13 @@ struct DryRunFile {
 }
 
 impl DryRunReport {
-    fn new(package: &Package, upload_id: String, expires: String) -> Self {
+    fn new(package: &Package, upload_id: String, expires: String, channel: Option<String>) -> Self {
         DryRunReport {
             dry_run: true,
             eco: package.eco,
             name: package.name.clone(),
             version: package.version.clone(),
+            channel,
             upload_id,
             expires,
             files: package

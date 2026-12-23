@@ -70,6 +70,7 @@ In GitHub Actions, use the [publish action](#github-action), which does all of t
 | `sreg maven publish [--version <v> \| --tag-prefix <p>] --from-dir <dir> [--coords <group:artifact>]` | Publishes one artifact version from a local Maven repository the build deployed to (`mvn deploy -DaltDeploymentRepository=local::file:./out`, or Gradle's `publish` to a `file://` repository): the effective POM as the manifest, the archive, sources, javadoc, Gradle module metadata and other files of the version directory. Arguments after `--` are rejected. See [Publishing Maven artifacts](#publishing-maven-artifacts). |
 | `sreg generic publish <name> <version> <file>... [--label k=v]... [--meta k=v]... [--meta-file <json>] [--spec <files.json>] [--no-append]` | Publishes files as one version of a generic package. `--label` applies to every file; `--spec` lists files with their own labels instead. Files are appended to an already published version (within the registry's append window) unless `--no-append` is given. Arguments after `--` are rejected. |
 | `sreg generic get <name> [<version>\|<constraint>\|latest] [--label k=v]... [--sole] [--out <path>] [--prerelease]` | Downloads the files of a version matching the labels into `--out` after verifying size and SHA-256 and prints their paths; `--json` prints the feed entry without downloading. A `<version>` that is not an exact semver version is a constraint (npm syntax: `^1.2`, `">=1 <2"`, `1.x`) that the registry resolves to its highest matching version (`/generic/<name>/latest?version=<constraint>`, prereleases only with `--prerelease`); the resolved version is printed on stderr. Without a token (no `--token`, an empty or unset `REGISTRY_TOKEN`, no `--oidc` or `--login`) it reads the registry's public feed (`/public/generic/…`) and says so on stderr; a package that is not public then answers `404`. `--sole` fails unless the label filter selects exactly one file (`/generic/<name>/<version>/-/download`): when several match, the candidates are listed and `sreg` exits with `1`; `--out` may then also name the file to write. |
+| `sreg dev-version [--channel <c>] [--dev-base <x.y.z>] [--build-number <n>] [--tag-prefix <p>]` | Prints the version `publish --dev` publishes for the commit on `HEAD`, `<base>-alpha.0.<channel>.<number>.g<sha>`, without contacting a registry; `--json` prints `version`, `channel`, `base`, `number` and `sha`. For builds that need the version before they run (Maven, archives published with `--archive`). See [Dev builds](#dev-builds). |
 | `sreg whoami` | Shows the project, the roles the current token may use (`read`, `publish`, `yank`, `delete`, any combination, or `admin`) and the grants of each (`GET /api/v1/whoami`). The grants are printed as the registry returns them, in the grant syntax Worker 0.6.0 shares across all ecosystems (`docs/api.md` 5.1), e.g. `*`, `=1.2.3`, `1.* \|\| 2.0.0-beta.*` or `>=2.0.0-rc.2 <3.0.0`. |
 | `sreg yank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Yanks a version: it is no longer offered for new installs, the files stay downloadable (`POST /api/v1/packages/<eco>/<name>/<version>/yank`). `<eco>` is `composer`, `npm`, `cargo`, `nuget`, `generic`, `swift` or `maven`. |
 | `sreg unyank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Undoes a yank: the version is offered for new installs again (`POST /api/v1/packages/<eco>/<name>/<version>/unyank`); unyanking a version that is not yanked changes nothing. Needs a registry that supports it; an older one answers `404`, and `sreg` suggests checking `sreg version --registry <url>`. |
@@ -77,6 +78,11 @@ In GitHub Actions, use the [publish action](#github-action), which does all of t
 | `sreg auth <composer\|npm\|cargo\|nuget\|swift\|maven> [--oidc [--project <p>]] [--write <file>] [--registry-name <n>]` | Writes credentials to `auth.json`, `.npmrc`, `credentials.toml`, `nuget.config`, `.netrc` or `settings.xml`, or prints them for the environment (e.g. as `COMPOSER_AUTH`, a `dotnet nuget add source` or `swift package-registry login` command, or Maven `settings.xml` and Gradle snippets). With `--oidc`, inside a GitHub Actions job with `id-token: write`, it fetches a JWT for the registry and builds a `<project>:gh.<jwt>` token (`_:gh.<jwt>` without `--project`: the registry then finds the project from the repository the token was issued to); without it, it uses `REGISTRY_TOKEN`. See [`docs/cli-auth.md`](docs/cli-auth.md). |
 | `sreg login [--publish <eco>:<package>@<version>]... \| [--yank <eco>:<package>@<version>]... \| [--unyank <eco>:<package>@<version>]... \| [--delete <eco>:<package>@<version>]... [--delete-package <eco>:<package>]...` | Signs in through the browser and prints `export REGISTRY_TOKEN='…'` for a short-lived token, for several commands in a row (`eval "$(sreg login)"`). Without options the token is for downloading (one hour, or longer when you tick "extended validity" on the page); with `--publish`, a publish token for exactly the listed versions (15 minutes), approved only when the credential's grants allow every one; with `--yank`, `--unyank`, `--delete` and `--delete-package`, an admin token (15 minutes) that may only yank, unyank or delete exactly what the page showed. The options of different purposes cannot be combined. The login is a password with an optional one-time code (a `login` secret of the credential); see [Signing in through the browser](#signing-in-through-the-browser). |
 | `sreg version` | Prints the version of `sreg` and, with `--registry`, the registry's version and the minimum client version it accepts. |
+
+Every `publish` command except Composer's also takes `--dev` (with `--channel <c>`,
+`--dev-base <x.y.z>` and `--build-number <n>`) to publish a build of the current commit
+instead of a release, and `sreg generic get` takes `--channel <c>` to download the newest
+one; see [Dev builds](#dev-builds).
 
 ### Signing in through the browser
 
@@ -609,6 +615,124 @@ jobs:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_PUBLISH_TOKEN }}
 ```
 
+## Dev builds
+
+A dev build is a version CI publishes for every push or pull request, so that a branch can
+be installed before it is released. `--dev` on a `publish` command computes its version
+from the commit on `HEAD` instead of taking it from `--version`, a tag or the manifest:
+
+```
+<base>-alpha.0.<channel>.<number>.g<sha>
+
+1.4.3-alpha.0.main.20261223101502.g3f2a1bc      a push to main after the release v1.4.2
+0.0.0-alpha.0.pr-123.20261223101502.g9c0ffee    pull request 123
+```
+
+| Part | Default | Flag |
+| --- | --- | --- |
+| `base` | `0.0.0` for a pull request. For a branch, the next patch after the highest release tag reachable from `HEAD` (`v1.4.2` → `1.4.3`; only stable `v<MAJOR.MINOR.PATCH>` tags count, or `<prefix><MAJOR.MINOR.PATCH>` with `--tag-prefix`), and `0.0.1` when there is none. A shallow clone is refused, because its tags are incomplete: check out with `fetch-depth: 0` or pass the base. | `--dev-base <x.y.z>` |
+| `channel` | From `GITHUB_REF`, else from the current branch: `pr-<N>` for `refs/pull/<N>/merge`, the branch name when it is a channel name (`main`, `release-1`), otherwise `b-<slug>-<hash>` (`feature/login` → `b-feature-login-3de6205b`). A channel is `[a-z][a-z0-9-]{0,39}` not ending in `-`; `latest`, `next`, `stable`, `prerelease`, `dev`, `true`, `false` and `dependency` are reserved. | `--channel <c>` (implies `--dev`) |
+| `number` | The committer time of `HEAD` in UTC as `YYYYMMDDHHMMSS`, so a re-run of the same commit gives the same version. | `--build-number <n>` |
+| `sha` | The first seven characters of `HEAD`. When `GITHUB_SHA` is set, `HEAD` must be that commit. | |
+
+`--dev` cannot be combined with `--version`, and for npm not with `--tag`: the registry
+tags a dev build `dev-<channel>` itself. `--tag-prefix` stays allowed and selects the
+release tags the base follows. `sreg` sends the dev channel, the commit and, in GitHub
+Actions, the ref, repository and run with the upload; the registry needs Worker 0.7.0 or
+newer (an older one is refused before anything is packaged) and the credential a `publish`
+grant with a `dev:` clause, such as `dev:*` or `dev:main || dev:pr-*`. With `--oidc` the
+registry also checks that the channel and the commit are those of the workflow run, so a
+pull request cannot publish into the channel of a branch. A dev build is published once:
+running the job again for the same commit answers `409` (exit code `2`, or `0` with
+`--skip-existing`), and `sreg generic publish --dev` does not append.
+
+```yaml
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  dev-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the base follows the release tags in the history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kduma-OSS/serverless-registry-cli/releases/latest/download/sreg-cli-installer.sh | sh
+      - run: sreg npm publish --dev --oidc --skip-existing
+        env:
+          REGISTRY_URL: https://packages.example.com
+```
+
+A workflow started by a pull request from a fork gets no OIDC token and no secrets, so it
+cannot publish. The same flags work for the other ecosystems:
+
+```
+sreg cargo publish --dev                    # writes the version into Cargo.toml, as --version does
+sreg nuget publish --dev -- -c Release      # dotnet pack -p:PackageVersion=<version>
+sreg swift publish --dev --scope acme
+sreg generic publish tools/cli --dev dist/cli-linux.tar.gz dist/cli-macos.tar.gz
+```
+
+`sreg generic publish` takes no version argument with `--dev`: every argument after the
+name is a file. `sreg composer publish --dev` is refused, because Composer versions cannot
+have this form yet. A crate that inherits its version from the workspace
+(`version.workspace = true`) cannot be rewritten for one crate alone: give it its own
+`version`, or write the output of `sreg dev-version` into `[workspace.package]` in the job
+before publishing.
+
+### The version before the build
+
+`sreg dev-version` prints the version `publish --dev` will use, for builds that `sreg` does
+not run. It takes the same `--channel`, `--dev-base`, `--build-number` and `--tag-prefix`
+(pass the same ones to both commands), reads the same commit and contacts no registry.
+Maven builds with a `${revision}` version (and a flattened POM, see
+[Publishing Maven artifacts](#publishing-maven-artifacts)):
+
+```
+mvn -B -Drevision="$(sreg dev-version)" deploy -DaltDeploymentRepository=local::file:./out
+sreg maven publish --dev --from-dir out --coords com.acme:sdk
+```
+
+`sreg maven publish --dev` selects the version directory named by the dev build, as
+`--version` does. An archive published with `--archive` is uploaded as it is, so it must
+have been built with the dev build version:
+
+```
+npm version --no-git-tag-version "$(sreg dev-version)" && npm pack
+sreg npm publish --dev --archive acme-sdk-*.tgz
+```
+
+`sreg dev-version --json` prints `{"version", "channel", "base", "number", "sha"}`, the
+`sha` in full.
+
+### Installing a dev build
+
+A dev build is never what a client gets without asking for one: no `latest` names it
+while the package has any other version. Ask for the newest build of a channel where the
+ecosystem has a moving alias, or for the exact version anywhere:
+
+| Ecosystem | Newest build of a channel | An exact dev build |
+| --- | --- | --- |
+| npm | `npm install @acme/sdk@dev-main` (the dist-tag `dev-<channel>`) | `npm install @acme/sdk@1.4.3-alpha.0.main.20261223101502.g3f2a1bc` |
+| generic | `sreg generic get tools/cli --channel main` (also with `--label` and `--sole`) | `sreg generic get tools/cli 1.4.3-alpha.0.main.20261223101502.g3f2a1bc` |
+| cargo | | `acme-core = "=1.4.3-alpha.0.main.20261223101502.g3f2a1bc"` |
+| NuGet | | `<PackageReference Include="Acme.Sdk" Version="[1.4.3-alpha.0.main.20261223101502.g3f2a1bc]" />` |
+| Swift | | `.package(id: "acme.networking", exact: "1.4.3-alpha.0.main.20261223101502.g3f2a1bc")` |
+| Maven | | the version as the `<version>` of the dependency |
+
+Reading a dev build needs a `read` grant with a `dev:` clause as well; `*` does not cover
+dev builds. `sreg generic get --channel` cannot be combined with `--prerelease` or a
+version, and needs Worker 0.7.0 or newer too. With `--json`, the publish commands add the
+`channel` to their output.
+
 ## Configuration
 
 There is no configuration file. Configuration comes only from flags and environment
@@ -669,7 +793,10 @@ change, with one documented exception in Worker 0.6.0: credential and public-acc
 management moved to `/api/v2` and the old `/api/v1` paths answer `410 gone`. Credential
 management in `sreg-core` (list, create, get, update grants and roles, delete) therefore
 uses `/api/v2` and needs Worker 0.6.0 or newer; a Worker without `/api/v2` is reported as
-too old (exit code `1`, no fallback to `/api/v1`). Everything else (secrets, `whoami`,
+too old (exit code `1`, no fallback to `/api/v1`). [Dev builds](#dev-builds) (`--dev`,
+`sreg generic get --channel`) need Worker 0.7.0 or newer: `sreg` asks the registry for its
+version first and refuses an older one (exit code `1`), because it would ignore the request
+and publish an ordinary prerelease or serve the latest release. Everything else (secrets, `whoami`,
 `version`, packages, publishing, login) stays on `/api/v1` and works with older Workers;
 the `docs/api.md` copy describes Worker 0.6.0. The registry raises the minimum only after
 a `sreg` release that satisfies it is available, so updating `sreg` (or the action) is

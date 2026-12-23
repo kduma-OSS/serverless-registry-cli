@@ -165,8 +165,18 @@ impl<R: CommandRunner> Packager for MavenPackager<R> {
                 .iter()
                 .find(|candidate| &candidate.version == version)
                 .ok_or_else(|| {
+                    // sreg does not run the build, so a dev build must have been built
+                    // with the version sreg computes for the commit.
+                    let hint = if sreg_core::dev::is_dev_version(version) {
+                        "; --dev publishes the dev build of HEAD, so build and deploy that \
+                         version first: take it from `sreg dev-version` (with the same \
+                         --channel, --dev-base, --build-number and --tag-prefix), e.g. `mvn \
+                         -Drevision=$(sreg dev-version) deploy`"
+                    } else {
+                        ""
+                    };
                     Error::InvalidInput(format!(
-                        "`{}` has no version {version} of {coords}; it has: {}",
+                        "`{}` has no version {version} of {coords}; it has: {}{hint}",
                         root.display(),
                         join(&names)
                     ))
@@ -523,6 +533,8 @@ mod tests {
             "2.3.1.Final",
             "1.0.0-rc.1+build.5",
             "20261028",
+            // A dev build.
+            "1.4.3-alpha.0.b-feature-login-3de6205b.20261223101502.g3f2a1bc",
         ] {
             assert!(validate_version(version).is_ok(), "{version}");
         }

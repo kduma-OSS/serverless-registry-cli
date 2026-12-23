@@ -14,6 +14,7 @@ use sreg_eco_generic::{
 };
 
 use crate::cli::{GenericGetArgs, GenericPublishArgs, GlobalArgs};
+use crate::commands::dev;
 use crate::commands::publish::publish_package;
 use crate::context;
 use crate::output::Output;
@@ -29,6 +30,7 @@ pub async fn publish(
              list the files before `--`"
         );
     }
+    let (version, positional_files) = args.positionals()?;
     let files = match &args.spec {
         Some(spec) => {
             let json = std::fs::read_to_string(spec)
@@ -38,10 +40,10 @@ pub async fn publish(
         }
         None => {
             let labels = parse_labels(&args.labels)?;
-            args.files
-                .iter()
+            positional_files
+                .into_iter()
                 .map(|path| GenericFileSpec {
-                    path: path.clone(),
+                    path,
                     labels: labels.iter().cloned().collect(),
                 })
                 .collect()
@@ -71,15 +73,30 @@ pub async fn publish(
         files,
         meta,
     };
+    // A dev build takes its version from the commit on HEAD of the current directory's
+    // repository; the registry is asked whether it knows dev builds before any file is
+    // read.
+    let dev = match args.dev.options(None)? {
+        Some(opts) => Some(dev::prepare(global, &opts, Path::new(".")).await?),
+        None => None,
+    };
+    let version = match (&dev, version) {
+        (Some(dev), _) => dev.build.version.clone(),
+        (None, Some(version)) => version.to_owned(),
+        (None, None) => bail!("no version given"),
+    };
     let package = packager.package(&PackageOptions {
-        version: Some(args.version.clone()),
+        version: Some(version),
         ..PackageOptions::default()
     })?;
 
     let options = PublishOptions {
         dry_run: args.dry_run,
         tag: None,
-        append: Some(!args.no_append),
+        // A dev build is published once, with all its files: the registry refuses to
+        // append to one.
+        append: Some(dev.is_none() && !args.no_append),
+        dev: dev.map(|dev| dev.init),
     };
     publish_package(
         global,
@@ -159,13 +176,29 @@ pub async fn get(global: &GlobalArgs, out: &Output, args: &GenericGetArgs) -> an
     if matches!(requested, Requested::Exact(_)) && args.prerelease {
         bail!("--prerelease only applies to `latest` and version constraints");
     }
+    if let Some(channel) = &args.channel {
+        if requested != Requested::Latest {
+            bail!(
+                "--channel selects the newest dev build of a dev channel and cannot be combined \
+                 with the version `{}`; leave the version out, or download an exact dev build \
+                 by its version",
+                args.version
+            );
+        }
+        sreg_core::dev::validate_channel(channel)?;
+    }
     let labels = parse_labels(&args.labels)?;
     let query = GenericQuery {
         labels: &labels,
         prerelease: args.prerelease,
+        channel: args.channel.as_deref(),
         constraint: requested.constraint(),
         include_yanked: false,
     };
+    if args.channel.is_some() {
+        // An older registry would ignore the channel and answer with the latest release.
+        dev::require_registry_support(global).await?;
+    }
 
     let client = if args.oidc.login {
         let purpose = LoginPurpose::Pull {
@@ -202,10 +235,16 @@ async fn download(
     }
     if !matches!(requested, Requested::Exact(_)) {
         // On stderr: stdout lists only the downloaded files.
-        eprintln!(
-            "Resolved {} {} to {}",
-            version.name, args.version, version.version
-        );
+        match &args.channel {
+            Some(channel) => eprintln!(
+                "Resolved {} channel {channel} to {}",
+                version.name, version.version
+            ),
+            None => eprintln!(
+                "Resolved {} {} to {}",
+                version.name, args.version, version.version
+            ),
+        }
     }
     if version.yanked {
         eprintln!("warning: {} {} is yanked", version.name, version.version);
@@ -274,10 +313,16 @@ async fn get_sole(
         return out.json(&version);
     }
     // On stderr: stdout lists only the downloaded file.
-    eprintln!(
-        "Resolved {} {} to {} {}",
-        version.name, args.version, version.version, file.name
-    );
+    match &args.channel {
+        Some(channel) => eprintln!(
+            "Resolved {} channel {channel} to {} {}",
+            version.name, version.version, file.name
+        ),
+        None => eprintln!(
+            "Resolved {} {} to {} {}",
+            version.name, args.version, version.version, file.name
+        ),
+    }
     if version.yanked {
         eprintln!("warning: {} {} is yanked", version.name, version.version);
     }

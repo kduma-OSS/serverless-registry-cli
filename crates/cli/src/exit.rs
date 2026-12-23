@@ -263,7 +263,13 @@ mod tests {
         );
         let old = anyhow::Error::new(Error::WorkerTooOld {
             version: "0.5.2".into(),
+            feature: sreg_core::error::WorkerFeature::GrantManagement,
         });
         assert_eq!(code_for(&old), FAILURE);
+        let no_dev = anyhow::Error::new(Error::WorkerTooOld {
+            version: "0.6.2".into(),
+            feature: sreg_core::error::WorkerFeature::DevBuilds,
+        });
+        assert_eq!(code_for(&no_dev), FAILURE);
     }
 }
