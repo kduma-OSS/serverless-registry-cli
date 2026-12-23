@@ -35,8 +35,9 @@ pub async fn run(global: &GlobalArgs, out: &Output, args: &LoginArgs) -> anyhow:
 }
 
 /// A pull without options, otherwise a publish of the listed versions (`--publish`), a yank
-/// (`--yank`), an unyank (`--unyank`) or a delete (`--delete`, `--delete-package`). How many the registry accepts is
-/// its `MAX_PUBLISH_SCOPES` setting, so it answers for the count.
+/// (`--yank`), an unyank (`--unyank`), a deprecate (`--deprecate`) or a delete (`--delete`,
+/// `--delete-package`). How many the registry accepts is its `MAX_PUBLISH_SCOPES` setting, so it
+/// answers for the count.
 fn purpose(args: &LoginArgs) -> anyhow::Result<LoginPurpose> {
     if !args.unyank.is_empty() {
         let scopes = args
@@ -53,6 +54,14 @@ fn purpose(args: &LoginArgs) -> anyhow::Result<LoginPurpose> {
             .map(|spec| parse_scope(spec).map(PackageScope::from))
             .collect::<anyhow::Result<Vec<_>>>()?;
         return Ok(LoginPurpose::Yank { scopes });
+    }
+    if !args.deprecate.is_empty() {
+        let scopes = args
+            .deprecate
+            .iter()
+            .map(|spec| parse_scope(spec).map(PackageScope::from))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        return Ok(LoginPurpose::Deprecate { scopes });
     }
     if !args.delete.is_empty() || !args.delete_package.is_empty() {
         let versions = args
@@ -176,6 +185,7 @@ mod tests {
             unyank: Vec::new(),
             delete: owned(delete),
             delete_package: owned(packages),
+            deprecate: Vec::new(),
         }
     }
 
@@ -218,6 +228,22 @@ mod tests {
         assert_eq!(
             purpose(&unyank).unwrap(),
             LoginPurpose::Unyank {
+                scopes: vec![PackageScope {
+                    eco: Ecosystem::Npm,
+                    package: "@acme/sdk".into(),
+                    version: Some("2.3.1".into()),
+                }]
+            }
+        );
+    }
+
+    #[test]
+    fn deprecate_asks_for_the_listed_versions() {
+        let mut deprecate = args(&[], &[], &[], &[]);
+        deprecate.deprecate = vec!["npm:@acme/sdk@2.3.1".to_owned()];
+        assert_eq!(
+            purpose(&deprecate).unwrap(),
+            LoginPurpose::Deprecate {
                 scopes: vec![PackageScope {
                     eco: Ecosystem::Npm,
                     package: "@acme/sdk".into(),

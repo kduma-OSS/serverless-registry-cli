@@ -49,6 +49,10 @@ fn describe(purpose: &LoginPurpose) -> String {
         }
         LoginPurpose::Yank { scopes } => list("Requesting an admin token to YANK:", scopes),
         LoginPurpose::Unyank { scopes } => list("Requesting an admin token to UNYANK:", scopes),
+        LoginPurpose::Deprecate { scopes } => list(
+            "Requesting an admin token to DEPRECATE (or remove the deprecation of):",
+            scopes,
+        ),
         LoginPurpose::Delete { scopes } => list("Requesting an admin token to DELETE:", scopes),
     }
 }
@@ -99,6 +103,21 @@ mod tests {
     use sreg_core::Ecosystem;
 
     use super::*;
+
+    #[test]
+    fn describes_a_deprecation_as_deprecate_or_undo() {
+        let purpose = LoginPurpose::Deprecate {
+            scopes: vec![PackageScope {
+                eco: Ecosystem::Npm,
+                package: "@acme/sdk".into(),
+                version: Some("2.3.1".into()),
+            }],
+        };
+        assert_eq!(
+            describe(&purpose),
+            "Requesting an admin token to DEPRECATE (or remove the deprecation of):\n  npm @acme/sdk 2.3.1"
+        );
+    }
 
     #[test]
     fn describes_a_pull_and_every_published_version() {
