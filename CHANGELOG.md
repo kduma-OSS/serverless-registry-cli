@@ -20,10 +20,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `sreg yank`, `sreg unyank`, `sreg delete` and the `sreg login` scopes accept `oci`. With
     `--login`, commands that move a tag also ask to approve the version it points at now
     (`--current` names it when it cannot be looked up).
-  - Signatures, SBOMs and other attached artifacts are refused for now, and so are
-    `docker save` archives.
-- `sreg-core`: `Client::set_tag`, `delete_tag` and `gc`, `publish_with` with progress events
-  and retagging, and the `oci` fields of the API models.
+  - Signatures, SBOMs and other artifacts attached to an image, by `subject` or by the tags of
+    older cosign versions, are published after it. `--no-referrers` leaves them out,
+    `--replace-signatures` replaces a cosign artifact that differs. An artifact for a published
+    image can also be published alone.
+  - `sreg oci publish --from-registry <ref>` copies an image from another registry with all
+    platforms and attached artifacts, or one platform with `--platform`. Credentials come from
+    `--from-username` and `--from-password-stdin`, `SREG_FROM_USERNAME` and
+    `SREG_FROM_PASSWORD`, or the Docker configuration file (not from credential helpers).
+  - `sreg oci publish --chart <tgz | directory> <repo>` publishes a Helm chart to
+    `<repo>/<chart name>` as `helm push` does, with its provenance file.
+  - `sreg oci prune` deletes old untagged versions, with `--older-than-days` and `--dry-run`.
+  - `docker save` archives are refused.
+- `sreg-core`: `Client::set_tag`, `delete_tag`, `gc` and `prune`, `publish_with` with progress
+  events and retagging, the `oci` fields of the API models, and the errors
+  `Error::ArtifactExists` and `Error::SourceRegistry`.
 
 ### Changed
 
