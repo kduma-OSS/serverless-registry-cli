@@ -2,6 +2,9 @@
 //! done with the token that comes back.
 
 mod common;
+#[cfg(feature = "oci")]
+#[path = "../../eco-oci/tests/common/mod.rs"]
+mod layouts;
 
 use common::{error, json, sreg, sreg_with, stdout_json, TOKEN};
 use predicates::prelude::*;
@@ -195,6 +198,32 @@ async fn login_rejects_a_malformed_publish_spec_before_calling_the_registry() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn login_refuses_an_ecosystem_this_version_does_not_know() {
+    let server = MockServer::start().await;
+
+    for args in [
+        ["--publish", "deb:acme/app@1.0.0"],
+        ["--yank", "deb:acme/app@1.0.0"],
+        ["--unyank", "deb:acme/app@1.0.0"],
+        ["--delete", "deb:acme/app@1.0.0"],
+        ["--delete-package", "deb:acme/app"],
+    ] {
+        sreg(&server, &["login", "--no-browser", args[0], args[1]])
+            .await
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(args[1]))
+            .stderr(predicate::str::contains(
+                "this version of sreg does not support the `deb` ecosystem",
+            ))
+            .stderr(predicate::str::contains("upgrade sreg"))
+            .stderr(predicate::str::contains("hint: this is sreg"));
+    }
+
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_login_fails() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -266,6 +295,22 @@ async fn auth_login_writes_the_issued_token_instead_of_the_static_one() {
     assert_eq!(
         bodies(&requests, "/api/v1/auth/sessions"),
         vec![json!({ "purpose": "pull", "eco": "composer" })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auth_login_signs_docker_in_with_a_pull_token() {
+    let server = login_server("read").await;
+
+    let args = ["auth", "oci", "--login", "--no-browser", "--json"];
+    let report = stdout_json(&sreg(&server, &args).await.success());
+
+    assert_eq!(report["username"], "reader");
+    assert_eq!(report["password"], ISSUED["reader:".len()..]);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({ "purpose": "pull", "eco": "oci" })]
     );
 }
 
@@ -708,4 +753,232 @@ async fn a_refused_yank_login_stops_before_any_yank() {
     assert!(requests
         .iter()
         .all(|request| !request.url.path().contains("/packages/")));
+}
+
+/// The versions a publish login asked to approve, as `package@version`.
+#[cfg(feature = "oci")]
+async fn approved_versions(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.unwrap();
+    let sessions = bodies(&requests, "/api/v1/auth/sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["purpose"], "publish");
+    sessions[0]["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| {
+            assert_eq!(scope["eco"], "oci");
+            let text = |key: &str| scope[key].as_str().unwrap().to_owned();
+            format!("{}@{}", text("package"), text("version"))
+        })
+        .collect()
+}
+
+/// Lists `acme/api` for the configured token: `stable` is on 1.4.1.
+#[cfg(feature = "oci")]
+async fn mount_repository(server: &MockServer) {
+    let version = |version: &str, tags: Value| {
+        json!({
+            "version": version, "published": "2026-10-28T10:12:00Z", "yanked": false,
+            "files": [],
+            "oci": {
+                "digest": format!("sha256:{}", "a".repeat(64)), "mediaType": layouts::OCI_INDEX,
+                "kind": "image", "tags": tags
+            }
+        })
+    };
+    let versions = [
+        version("1.4.2", json!(["1", "1.4", "latest"])),
+        version("1.4.1", json!(["stable"])),
+        version("1.4.0", json!([])),
+    ];
+    Mock::given(method("GET"))
+        .and(path("/api/v1/packages/oci/acme%2Fapi"))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(json(
+            200,
+            json!({ "eco": "oci", "name": "acme/api", "versions": versions }),
+        ))
+        .mount(server)
+        .await;
+}
+
+#[cfg(feature = "oci")]
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_publish_login_also_approves_the_version_a_tag_moves_from() {
+    let (layout, _) = layouts::TestLayout::single_arch();
+    let dir = tempfile::tempdir().unwrap();
+    let source = layout.write_tar(dir.path());
+    let base = [
+        "oci",
+        "publish",
+        source.to_str().unwrap(),
+        "acme/api:1.5.0",
+        "--dry-run",
+        "--login",
+        "--no-browser",
+        "--tag",
+        "stable",
+    ];
+    // Found with the configured token, named by hand, and not known at all.
+    for (readable, extra, expected) in [
+        (true, &[][..], &["acme/api@1.5.0", "acme/api@1.4.1"][..]),
+        (
+            false,
+            &["--current", "1.3.0"],
+            &["acme/api@1.5.0", "acme/api@1.3.0"],
+        ),
+        (false, &[], &["acme/api@1.5.0"]),
+    ] {
+        let server = login_server("publish").await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/publish/init"))
+            .and(header("authorization", format!("Bearer {ISSUED}").as_str()))
+            .respond_with(common::init_responder(&server, "upload-login-0001"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        if readable {
+            mount_repository(&server).await;
+        }
+
+        let assert = sreg(&server, &[&base[..], extra].concat()).await.success();
+
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        let unknown = !readable && extra.is_empty();
+        assert_eq!(stderr.contains("--current <VERSION>"), unknown, "{stderr}");
+        assert_eq!(approved_versions(&server).await, expected);
+    }
+}
+
+/// The approval of the image covers what is attached to it.
+#[cfg(feature = "oci")]
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_publish_login_asks_for_the_image_and_not_for_its_referrers() {
+    let (mut layout, root) = layouts::TestLayout::single_arch();
+    let sbom = layout.artifact("sbom", Some(&root));
+    layout.list(&sbom, None);
+    let dir = tempfile::tempdir().unwrap();
+    let image = layout.write_tar(dir.path());
+    layout.entries.remove(0);
+    let alone = layout.write_dir(&dir.path().join("alone"));
+    let login = ["--dry-run", "--login", "--no-browser"];
+    for (args, expected) in [
+        (
+            &[image.to_str().unwrap(), "acme/api:1.5.0"][..],
+            "acme/api@1.5.0",
+        ),
+        (
+            &[alone.to_str().unwrap(), "acme/api", "--current", "1.4.0"],
+            "acme/api@1.4.0",
+        ),
+    ] {
+        let server = login_server("publish").await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/publish/init"))
+            .respond_with(common::init_responder(&server, "upload-login-0001"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        sreg(&server, &[&["oci", "publish"], args, &login].concat())
+            .await
+            .success();
+        assert_eq!(approved_versions(&server).await, [expected]);
+    }
+}
+
+#[cfg(feature = "oci")]
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_tag_and_untag_login_approve_the_versions_involved() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    for (args, readable, expected) in [
+        (
+            &["tag", "acme/api", "stable", "1.4.2"][..],
+            true,
+            &["acme/api@1.4.2", "acme/api@1.4.1"][..],
+        ),
+        (
+            &[
+                "tag",
+                "acme/api",
+                "stable",
+                "1.4.2",
+                "--digest",
+                &digest,
+                "--current",
+                "1.4.0",
+            ],
+            false,
+            &["acme/api@1.4.2", "acme/api@1.4.0"],
+        ),
+        (&["untag", "acme/api", "stable"], true, &["acme/api@1.4.1"]),
+        (
+            &["untag", "acme/api", "stable", "--current", "1.4.0"],
+            false,
+            &["acme/api@1.4.0"],
+        ),
+    ] {
+        let server = login_server("publish").await;
+        if readable {
+            mount_repository(&server).await;
+        }
+        let answer = json!({
+            "eco": "oci", "name": "acme/api", "tag": "stable", "version": "1.4.2",
+            "digest": digest, "deleted": true
+        });
+        Mock::given(path("/api/v1/packages/oci/acme%2Fapi/tags/stable"))
+            .and(header("authorization", format!("Bearer {ISSUED}").as_str()))
+            .respond_with(json(200, answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let command = [&["oci"], args, &["--login", "--no-browser"]].concat();
+        sreg(&server, &command).await.success();
+
+        assert_eq!(approved_versions(&server).await, expected, "{args:?}");
+    }
+
+    // Without a way to learn the digest or the current version nobody is asked to approve.
+    let server = MockServer::start().await;
+    for (args, expected) in [
+        (&["tag", "acme/api", "stable", "1.4.2"][..], "--digest"),
+        (&["untag", "acme/api", "stable"], "--current"),
+    ] {
+        let command = [&["oci"], args, &["--login", "--no-browser"]].concat();
+        sreg(&server, &command)
+            .await
+            .code(1)
+            .stderr(predicate::str::contains(expected));
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert!(bodies(&requests, "/api/v1/auth/sessions").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn login_takes_oci_versions() {
+    let server = login_server("publish").await;
+
+    let versions = ["oci:acme/team/api@1.4.2", "oci:acme/team/api@1.4.1"];
+    let args = [
+        "login",
+        "--no-browser",
+        "--publish",
+        versions[0],
+        "--publish",
+        versions[1],
+    ];
+    sreg(&server, &args).await.success();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({
+            "purpose": "publish",
+            "scopes": [
+                { "eco": "oci", "package": "acme/team/api", "version": "1.4.2" },
+                { "eco": "oci", "package": "acme/team/api", "version": "1.4.1" }
+            ]
+        })]
+    );
 }

@@ -21,6 +21,15 @@ pub enum Error {
         message: String,
     },
 
+    /// Another registry, from which an image is copied, failed or refused a request.
+    #[error("{registry}: {message}")]
+    SourceRegistry {
+        /// Host of the registry.
+        registry: String,
+        /// What went wrong, without secrets.
+        message: String,
+    },
+
     /// Local filesystem or process I/O failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -42,17 +51,36 @@ pub enum Error {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// An ecosystem this build does not know was named where one has to be acted on.
+    #[error(
+        "this version of sreg does not support the `{eco}` ecosystem (it supports composer, \
+         npm, cargo, nuget, generic, swift, maven and oci); upgrade sreg if a newer release adds it"
+    )]
+    UnsupportedEcosystem {
+        /// The identifier as it was given.
+        eco: String,
+    },
+
     /// A GitHub Actions OIDC token could not be obtained.
     #[error("GitHub Actions OIDC: {0}")]
     Oidc(String),
 
+    /// The registry token expired while a command was running, and a new one could not be
+    /// obtained ([`Client::with_renewal`](crate::Client::with_renewal)).
+    #[error("the registry token has expired and could not be renewed: {message}")]
+    RenewalFailed {
+        /// What went wrong, without secrets.
+        message: String,
+    },
+
     /// The registry requires a newer client version.
-    #[error(
-        "this version of sreg is too old for the registry; version {min} or newer is required"
-    )]
+    #[error("this version of sreg is too old for the registry; {}", too_old_detail(.min, .message.as_deref()))]
     ClientTooOld {
-        /// Minimum client version accepted by the registry.
+        /// Minimum client version the registry accepts for any request.
         min: String,
+        /// The registry's own explanation, when this client satisfies `min` and only the
+        /// requested operation needs a newer one (the OCI endpoints, `docs/api.md` 3).
+        message: Option<String>,
     },
 
     /// The presigned upload URL was rejected with `403`, usually because it expired.
@@ -95,6 +123,30 @@ pub enum Error {
     #[error("this version already exists in the registry")]
     VersionExists,
 
+    /// The version being published already exists and a requested tag could not be pointed
+    /// at it (`409 tag_conflict`), usually because the published image is another one.
+    #[error(
+        "this version already exists in the registry, and the tag `{tag}` was not set: {message}"
+    )]
+    RetagRefused {
+        /// The tag that was not set.
+        tag: String,
+        /// Human-readable message from the registry.
+        message: String,
+    },
+
+    /// Another artifact may already be published under the name of a cosign artifact, which
+    /// cosign itself would replace.
+    #[error("`{version}` is already published in {name}, and {detail}")]
+    ArtifactExists {
+        /// Repository name.
+        name: String,
+        /// The cosign name, `sha256-<hex>.sig`, `.att` or `.sbom`.
+        version: String,
+        /// How the published one relates to the local one.
+        detail: String,
+    },
+
     /// A file being appended already exists in the published version
     /// (`409 file_exists`).
     #[error("a file with this name already exists in the published version: {message}")]
@@ -121,4 +173,11 @@ pub enum Error {
         /// The path that replaces the endpoint (`details.replacement`), if the registry said.
         replacement: Option<String>,
     },
+}
+
+fn too_old_detail(min: &str, message: Option<&str>) -> String {
+    match message {
+        Some(message) => format!("the registry says: {message}"),
+        None => format!("version {min} or newer is required"),
+    }
 }

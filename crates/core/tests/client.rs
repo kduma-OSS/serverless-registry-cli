@@ -1,10 +1,12 @@
 //! Tests of the registry API client against a local mock server.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
 use sreg_core::models::{
-    AddSecretRequest, CreateCredentialRequest, Grant, Kind, UpdateCredentialRequest,
+    AddSecretRequest, CreateCredentialRequest, Grant, Kind, SetTagRequest, UpdateCredentialRequest,
     UpdateSecretRequest,
 };
 use sreg_core::retry::RetryPolicy;
@@ -184,7 +186,7 @@ async fn upgrade_required_maps_to_client_too_old() {
     let err = client(&server, Some(TOKEN)).whoami().await.unwrap_err();
 
     assert!(
-        matches!(err, Error::ClientTooOld { ref min } if min == "0.2.0"),
+        matches!(err, Error::ClientTooOld { ref min, .. } if min == "0.2.0"),
         "{err:?}"
     );
 }
@@ -544,6 +546,121 @@ fn debug_output_hides_the_token() {
     )
     .unwrap();
     assert!(!format!("{client:?}").contains("k7Qx2mN9"));
+}
+
+#[tokio::test]
+async fn lists_keep_items_of_an_ecosystem_this_build_does_not_know() {
+    let server = MockServer::start().await;
+    let packages = json!({ "packages": [
+        { "eco": "composer", "name": "acme/sdk", "versions": [] },
+        { "eco": "deb", "name": "acme/app", "versions": [] }
+    ] });
+    let grants = json!([
+        { "eco": "npm", "package": "@acme/*", "versions": "*", "transitive": true },
+        { "eco": "deb", "package": "acme/*", "versions": "*", "transitive": true }
+    ]);
+    let credential = json!({
+        "project": "ci", "kind": "read", "roles": ["read", "publish"], "auth": [],
+        "grants": grants, "read_grants": grants, "publish_grants": grants,
+        "migrationIssues": [{
+            "id": "read-1", "role": "read", "status": "narrowed",
+            "original": grants[1], "result": grants[1], "reason": "narrower"
+        }]
+    });
+    let unyanked = json!({
+        "eco": "deb", "name": "@acme/sdk", "version": "1.0.0",
+        "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+    });
+    let whoami = json!({
+        "project": "ci", "kind": "read", "grants": grants,
+        "roles": ["read", "publish"],
+        "access": { "read": grants, "publish": grants },
+        "scopes": [{ "eco": "deb", "package": "acme/app", "version": "1.0.0" }],
+        "ops": [{ "op": "delete", "eco": "deb", "package": "acme/app" }]
+    });
+    for (route, body) in [
+        ("/api/v1/packages", packages.clone()),
+        (
+            "/api/v2/credentials",
+            json!({ "credentials": [credential.clone()] }),
+        ),
+        ("/api/v2/credentials/ci", credential.clone()),
+        ("/api/v1/whoami", whoami.clone()),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ok(body))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v2/credentials"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "credential": credential,
+            "token": "ci:Q2w9Er7Ty5Ui3Op1As8Df6Gh4Jk2Lz0X"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/1.0.0/unyank"))
+        .respond_with(ok(unyanked.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/v2/credentials/ci"))
+        .and(body_json(json!({ "read_grants": grants })))
+        .respond_with(ok(credential.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Writing the grants back sends the unknown ecosystem as it was read.
+    Mock::given(method("PATCH"))
+        .and(path("/api/v2/credentials/ci"))
+        .and(body_json(json!({ "grants": grants })))
+        .respond_with(ok(credential.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client(&server, Some(TOKEN));
+
+    let list = client.packages().await.unwrap();
+    assert_eq!(list.packages[0].eco, Ecosystem::Composer);
+    assert_eq!(list.packages[1].eco.as_str(), "deb");
+    assert_eq!(serde_json::to_value(&list).unwrap(), packages);
+
+    let list = client.credentials().await.unwrap();
+    assert_eq!(list.credentials[0].publish_grants[1].eco.as_str(), "deb");
+    let one = client.credential("ci").await.unwrap();
+    assert_eq!(serde_json::to_value(&one).unwrap(), credential);
+    let updated = client.update_grants("ci", &one.grants).await.unwrap();
+    assert_eq!(updated.grants[1].to_string(), "deb:acme/*:*:true");
+    let update = UpdateCredentialRequest {
+        read_grants: Some(one.read_grants.clone()),
+        ..Default::default()
+    };
+    let updated = client.update_credential("ci", &update).await.unwrap();
+    assert_eq!(updated, one);
+    let create = CreateCredentialRequest::single("ci", Kind::Read, vec![]);
+    let created = client.create_credential(&create).await.unwrap();
+    assert_eq!(created.credential, one);
+
+    let answer = client
+        .unyank(Ecosystem::Npm, "@acme/sdk", "1.0.0")
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(&answer).unwrap(), unyanked);
+
+    let me = client.whoami().await.unwrap();
+    assert_eq!(me.grants[0].eco, Ecosystem::Npm);
+    assert_eq!(me.scopes[0].eco.as_str(), "deb");
+    assert_eq!(serde_json::to_value(&me).unwrap(), whoami);
+    assert!(matches!(
+        me.ops[0].eco.supported(),
+        Err(Error::UnsupportedEcosystem { eco }) if eco == "deb"
+    ));
 }
 
 fn credential_json(extra: serde_json::Value) -> serde_json::Value {
@@ -1013,4 +1130,224 @@ async fn a_0_5_credential_without_migration_issues_still_parses() {
         .get("migrationIssues")
         .is_none());
     assert!(client.version().await.unwrap().api_versions.is_none());
+}
+
+const DIGEST: &str = "sha256:05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f";
+
+fn busy() -> ResponseTemplate {
+    error(429, "rate_limited", "busy").insert_header("retry-after", "0")
+}
+
+#[tokio::test]
+async fn a_change_is_repeated_while_the_registry_is_busy() {
+    let server = MockServer::start().await;
+    let tag_path = "/api/v1/packages/oci/acme%2Fapi/tags/stable";
+    let request = json!({ "version": "1.4.2", "digest": DIGEST });
+    let answer = json!({
+        "eco": "oci", "name": "acme/api", "tag": "stable", "version": "1.4.2", "digest": DIGEST
+    });
+    Mock::given(path(tag_path))
+        .respond_with(busy())
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(tag_path))
+        .and(body_json(request))
+        .respond_with(ok(answer.clone()))
+        .mount(&server)
+        .await;
+
+    let request = SetTagRequest {
+        version: "1.4.2".into(),
+        digest: DIGEST.into(),
+    };
+    let response = client(&server, Some(TOKEN))
+        .set_tag("acme/api", "stable", &request)
+        .await
+        .unwrap();
+
+    assert_eq!(serde_json::to_value(&response).unwrap(), answer);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|r| r.body == requests[0].body));
+}
+
+#[tokio::test]
+async fn a_busy_registry_is_given_up_after_a_bounded_number_of_attempts() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(busy())
+        .expect(6)
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .delete_package(Ecosystem::Oci, "acme/api")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Api { status: 429, .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn an_unavailable_repository_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(error(503, "repository_unavailable", "lost"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let result = client(&server, Some(TOKEN))
+        .package(Ecosystem::Oci, "acme/api")
+        .await;
+
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn a_reindex_follows_the_cursor_and_collects_the_damaged_versions() {
+    let server = MockServer::start().await;
+    let route = "/api/v1/packages/oci/acme%2Fapi/reindex";
+    Mock::given(method("POST"))
+        .and(path(route))
+        .and(body_json(json!({ "cursor": "next" })))
+        .respond_with(ok(json!({
+            "eco": "oci", "name": "acme/api", "manifests": 60, "damaged": ["1.1.0"], "cursor": null
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(route))
+        .respond_with(ok(json!({
+            "eco": "oci", "name": "acme/api", "manifests": 40, "damaged": ["1.0.0"],
+            "cursor": "next"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let response = client(&server, Some(TOKEN))
+        .reindex(Ecosystem::Oci, "acme/api")
+        .await
+        .unwrap();
+
+    assert_eq!(response.manifests, 60);
+    assert_eq!(response.damaged.unwrap(), ["1.0.0", "1.1.0"]);
+    assert_eq!(response.cursor, None);
+}
+
+#[tokio::test]
+async fn an_operation_that_needs_a_newer_client_keeps_the_message_of_the_registry() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(426)
+                .insert_header("x-min-client-version", "0.1.0")
+                .set_body_json(json!({
+                    "error": "client_too_old", "message": "oci needs sreg 0.7.0 or newer."
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let err = client(&server, Some(TOKEN))
+        .yank(Ecosystem::Oci, "acme/api", "1.0.0")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        &err,
+        Error::ClientTooOld {
+            message: Some(_),
+            ..
+        }
+    ));
+    assert!(err.to_string().contains("0.7.0"), "{err}");
+}
+
+/// Answers `commit` with `201` for `token` and with `401` for any other.
+async fn commits_with(token: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/packages"))
+        .respond_with(ok(json!({ "packages": [] })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v1/publish/commit"))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
+        .respond_with(ok(json!({
+            "eco": "oci", "name": "acme/api", "version": "1.4.2",
+            "url": "https://packages.example.com/v2/acme/api/manifests/sha256:ab", "files": []
+        })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v1/publish/commit"))
+        .respond_with(error(401, "unauthorized", "The token has expired."))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn renewing(
+    client: Client,
+    answer: Result<&'static str, &'static str>,
+) -> (Client, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let client = client.with_renewal(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        async move { answer.map(str::to_owned).map_err(str::to_owned) }
+    });
+    (client, calls)
+}
+
+#[tokio::test]
+async fn an_expired_token_is_renewed_and_the_request_repeated() {
+    let server = commits_with("shop:new").await;
+    let (client, renewals) = renewing(client(&server, Some("shop:old")), Ok("shop:new"));
+    client.packages().await.unwrap();
+
+    client.publish_commit("upload-1").await.unwrap();
+    client.publish_commit("upload-2").await.unwrap();
+
+    assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(client.token().as_deref(), Some("shop:new"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_token_the_registry_never_accepted_is_not_renewed() {
+    let server = commits_with("shop:new").await;
+    let (client, renewals) = renewing(client(&server, Some("shop:old")), Ok("shop:new"));
+
+    let err = client.publish_commit("upload-1").await.unwrap_err();
+
+    assert!(matches!(err, Error::Api { status: 401, .. }), "{err:?}");
+    assert_eq!(renewals.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_renewal_is_tried_once_when_it_does_not_help() {
+    let server = commits_with("shop:new").await;
+    for (answer, refused) in [(Ok("shop:bad"), false), (Err("refused by the user"), true)] {
+        let (client, renewals) = renewing(client(&server, Some("shop:old")), answer);
+        client.packages().await.unwrap();
+
+        let first = client.publish_commit("upload-1").await.unwrap_err();
+        let second = client.publish_commit("upload-1").await.unwrap_err();
+
+        match first {
+            Error::RenewalFailed { message } if refused => {
+                assert_eq!(message, "refused by the user")
+            }
+            Error::Api { status: 401, .. } if !refused => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(second, Error::Api { status: 401, .. }));
+        assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    }
 }

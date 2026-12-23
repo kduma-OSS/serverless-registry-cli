@@ -9,6 +9,7 @@ members = [
     "crates/eco-nuget",
     "crates/eco-swift",
     "crates/eco-maven",
+    "crates/eco-oci",
     "crates/cli",
 ]
 
@@ -29,6 +30,7 @@ sreg-eco-generic = { path = "crates/eco-generic", version = "0.6.1" }
 sreg-eco-nuget = { path = "crates/eco-nuget", version = "0.6.1" }
 sreg-eco-swift = { path = "crates/eco-swift", version = "0.6.1" }
 sreg-eco-maven = { path = "crates/eco-maven", version = "0.6.1" }
+sreg-eco-oci = { path = "crates/eco-oci", version = "0.6.1" }
 
 # Command line and logging
 clap = { version = "4.6.7", features = ["derive", "env"] }
@@ -41,6 +43,8 @@ serde_json = "1.0.154"
 toml = "1.1.8"
 toml_edit = "0.25.17"
 quick-xml = "0.41.0"
+# Chart.yaml of Helm charts
+yaml-rust2 = { version = "0.13.2", default-features = false }
 
 # HTTP
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }

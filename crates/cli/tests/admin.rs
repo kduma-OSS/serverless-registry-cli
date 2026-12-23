@@ -217,6 +217,99 @@ async fn delete_with_oidc_lets_the_registry_resolve_the_project() {
     .success();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
+    let server = MockServer::start().await;
+    let body = json!({
+        "eco": "deb", "name": "@acme/sdk", "version": "2.3.1",
+        "published": "2026-10-28T10:12:00Z", "yanked": true, "files": []
+    });
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/yank"))
+        .respond_with(json(200, body.clone()))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["yank", "npm", "@acme/sdk", "2.3.1"])
+        .await
+        .success()
+        .stdout(predicate::str::contains("Yanked deb @acme/sdk 2.3.1"));
+    let assert = sreg(&server, &["yank", "npm", "@acme/sdk", "2.3.1", "--json"])
+        .await
+        .success();
+    assert_eq!(stdout_json(&assert), body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acting_on_an_unknown_ecosystem_is_refused_before_calling_the_registry() {
+    let server = MockServer::start().await;
+
+    for args in [
+        &["yank", "deb", "acme/app", "1.0.0"][..],
+        &["unyank", "deb", "acme/app", "1.0.0"],
+        &["delete", "deb", "acme/app", "1.0.0", "--yes"],
+        &["delete", "deb", "acme/app", "--all", "--yes"],
+        &["auth", "deb"],
+    ] {
+        sreg(&server, args)
+            .await
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("invalid value 'deb'"))
+            .stderr(predicate::str::contains(
+                "this version of sreg does not support the `deb` ecosystem",
+            ))
+            .stderr(predicate::str::contains("upgrade sreg"))
+            .stderr(predicate::str::contains(
+                "https://github.com/kduma-OSS/serverless-registry-cli/releases",
+            ));
+    }
+
+    // Publishing is a command per ecosystem, so there the unknown one is an unknown command.
+    sreg(&server, &["deb", "publish", "--dry-run"])
+        .await
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("unrecognized subcommand 'deb'"))
+        .stderr(predicate::str::contains(
+            "this version of sreg does not support the `deb` ecosystem",
+        ))
+        .stderr(predicate::str::contains("upgrade sreg"));
+
+    // An ecosystem this version knows is not reported as unsupported, even where it is not
+    // an accepted value.
+    sreg(&server, &["auth", "generic"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("invalid value 'generic'"))
+        .stderr(predicate::str::contains("does not support").not());
+
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unyank_answer_naming_an_unknown_ecosystem_is_printed_as_sent() {
+    let server = MockServer::start().await;
+    let body = json!({
+        "eco": "deb", "name": "@acme/sdk", "version": "2.3.1",
+        "published": "2026-10-28T10:12:00Z", "yanked": false, "files": []
+    });
+    Mock::given(method("POST"))
+        .and(path("/api/v1/packages/npm/@acme%2Fsdk/2.3.1/unyank"))
+        .respond_with(json(200, body.clone()))
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1"])
+        .await
+        .success()
+        .stdout(predicate::str::contains("Unyanked deb @acme/sdk 2.3.1"));
+    let assert = sreg(&server, &["unyank", "npm", "@acme/sdk", "2.3.1", "--json"])
+        .await
+        .success();
+    assert_eq!(stdout_json(&assert), body);
+}
+
 fn unyanked(version: &str) -> wiremock::ResponseTemplate {
     json(
         200,
@@ -356,4 +449,76 @@ async fn unyank_authenticates_with_a_github_token() {
     )
     .await
     .success();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oci_versions_and_repositories_are_yanked_unyanked_and_deleted() {
+    let server = MockServer::start().await;
+    let route = "/api/v1/packages/oci/acme%2Fteam%2Fapi";
+    let version = |yanked: bool| {
+        json!({
+            "eco": "oci", "name": "acme/team/api", "version": "1.4.2",
+            "published": "2026-10-28T10:12:00Z", "yanked": yanked,
+            "files": [{ "name": "sha256-ab", "size": 2, "sha256": "ab", "role": "manifest" }],
+            "oci": {
+                "digest": "sha256:ab", "mediaType": "application/vnd.oci.image.index.v1+json",
+                "kind": "image", "tags": []
+            }
+        })
+    };
+    let deleted = json!({
+        "eco": "oci", "name": "acme/team/api", "version": "1.4.2", "deleted": true
+    });
+    let all = json!({ "eco": "oci", "name": "acme/team/api", "deletedVersions": ["1.4.2"] });
+    // The repository is busy at first; the same request is repeated.
+    Mock::given(method("DELETE"))
+        .and(path(route))
+        .respond_with(error(429, "rate_limited", "busy").insert_header("retry-after", "0"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    for (verb, suffix, body, args) in [
+        ("POST", "/1.4.2/yank", version(true), &["yank", "1.4.2"][..]),
+        (
+            "POST",
+            "/1.4.2/unyank",
+            version(false),
+            &["unyank", "1.4.2"],
+        ),
+        ("DELETE", "/1.4.2", deleted, &["delete", "1.4.2", "--yes"]),
+        ("DELETE", "", all, &["delete", "--all", "--yes"]),
+    ] {
+        Mock::given(method(verb))
+            .and(path(format!("{route}{suffix}")))
+            .respond_with(json(200, body.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let command = [&[args[0], "oci", "acme/team/api"], &args[1..], &["--json"]].concat();
+        let assert = sreg(&server, &command).await.success();
+        assert_eq!(stdout_json(&assert), body);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_without_its_state_points_to_the_reindex() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(error(
+            503,
+            "repository_unavailable",
+            "Its state is missing.",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    sreg(&server, &["yank", "oci", "acme/api", "1.4.2"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains(
+            "hint: an administrator has to recover",
+        ));
 }

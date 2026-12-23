@@ -80,6 +80,7 @@ pub async fn publish(
         dry_run: args.dry_run,
         tag: None,
         append: Some(!args.no_append),
+        ..PublishOptions::default()
     };
     publish_package(
         global,

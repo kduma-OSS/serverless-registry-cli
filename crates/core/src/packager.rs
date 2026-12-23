@@ -29,11 +29,13 @@ pub enum Ecosystem {
     Swift,
     /// Java artifacts resolved by Maven and Gradle.
     Maven,
+    /// Docker and OCI images and other OCI artifacts, pulled by container tools.
+    Oci,
 }
 
 impl Ecosystem {
     /// All supported ecosystems.
-    pub const ALL: [Ecosystem; 7] = [
+    pub const ALL: [Ecosystem; 8] = [
         Ecosystem::Composer,
         Ecosystem::Npm,
         Ecosystem::Cargo,
@@ -41,6 +43,7 @@ impl Ecosystem {
         Ecosystem::Generic,
         Ecosystem::Swift,
         Ecosystem::Maven,
+        Ecosystem::Oci,
     ];
 
     /// The identifier used in the API and on the command line.
@@ -53,6 +56,7 @@ impl Ecosystem {
             Ecosystem::Generic => "generic",
             Ecosystem::Swift => "swift",
             Ecosystem::Maven => "maven",
+            Ecosystem::Oci => "oci",
         }
     }
 }
@@ -66,15 +70,106 @@ impl fmt::Display for Ecosystem {
 impl FromStr for Ecosystem {
     type Err = Error;
 
+    /// Parses an identifier the user typed. This is the strict side: a name this build does
+    /// not know is [`Error::UnsupportedEcosystem`]. What the registry sends is read as
+    /// [`AnyEcosystem`] instead.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ecosystem::ALL
             .into_iter()
             .find(|eco| eco.as_str() == s)
-            .ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "unknown ecosystem `{s}`; expected one of: composer, npm, cargo, nuget, generic, swift, maven"
-                ))
-            })
+            .ok_or_else(|| Error::UnsupportedEcosystem { eco: s.to_owned() })
+    }
+}
+
+/// The ecosystem of something the registry reported: one this build knows, or the
+/// identifier of one a newer registry added, kept exactly as it was sent.
+///
+/// Response models use this type so that a list which mentions an ecosystem unknown to
+/// this build can still be read, shown and written back unchanged. Everything that acts
+/// on an ecosystem (packaging, publishing, arguments typed by the user) keeps using the
+/// closed [`Ecosystem`]; [`AnyEcosystem::supported`] is the way from one to the other.
+///
+/// The identifier is matched exactly as [`Ecosystem`] does it (lower case): `NPM` is not
+/// `npm` and is kept as an unknown identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AnyEcosystem(Repr);
+
+/// Invariant: `Unknown` never holds the identifier of a known ecosystem; the only way in
+/// is [`AnyEcosystem::from`], which checks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Repr {
+    Known(Ecosystem),
+    Unknown(String),
+}
+
+impl AnyEcosystem {
+    /// The identifier, exactly as the registry sent it.
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            Repr::Known(eco) => eco.as_str(),
+            Repr::Unknown(name) => name,
+        }
+    }
+
+    /// The ecosystem, if this build knows it.
+    pub fn known(&self) -> Option<Ecosystem> {
+        match &self.0 {
+            Repr::Known(eco) => Some(*eco),
+            Repr::Unknown(_) => None,
+        }
+    }
+
+    /// The ecosystem, for code that has to act on it; [`Error::UnsupportedEcosystem`] if
+    /// this build does not know it.
+    pub fn supported(&self) -> Result<Ecosystem, Error> {
+        self.known().ok_or_else(|| Error::UnsupportedEcosystem {
+            eco: self.as_str().to_owned(),
+        })
+    }
+}
+
+impl From<Ecosystem> for AnyEcosystem {
+    fn from(eco: Ecosystem) -> Self {
+        AnyEcosystem(Repr::Known(eco))
+    }
+}
+
+impl From<String> for AnyEcosystem {
+    fn from(name: String) -> Self {
+        match Ecosystem::from_str(&name) {
+            Ok(eco) => eco.into(),
+            Err(_) => AnyEcosystem(Repr::Unknown(name)),
+        }
+    }
+}
+
+impl From<&str> for AnyEcosystem {
+    fn from(name: &str) -> Self {
+        name.to_owned().into()
+    }
+}
+
+impl PartialEq<Ecosystem> for AnyEcosystem {
+    fn eq(&self, other: &Ecosystem) -> bool {
+        self.known() == Some(*other)
+    }
+}
+
+impl fmt::Display for AnyEcosystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for AnyEcosystem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AnyEcosystem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(AnyEcosystem::from)
     }
 }
 
@@ -251,9 +346,72 @@ mod tests {
     fn ecosystem_rejects_unknown_names() {
         assert!(matches!(
             "pypi".parse::<Ecosystem>(),
-            Err(Error::InvalidInput(_))
+            Err(Error::UnsupportedEcosystem { eco }) if eco == "pypi"
         ));
         assert!("Composer".parse::<Ecosystem>().is_err());
+        assert!(serde_json::from_str::<Ecosystem>("\"deb\"").is_err());
+        assert!(serde_json::from_str::<Ecosystem>("\"Npm\"").is_err());
+    }
+
+    #[test]
+    fn any_ecosystem_reads_and_writes_every_known_identifier() {
+        for eco in Ecosystem::ALL {
+            let wire = format!("\"{eco}\"");
+            let any: AnyEcosystem = serde_json::from_str(&wire).unwrap();
+            assert_eq!(any, eco);
+            assert_eq!(any, AnyEcosystem::from(eco));
+            assert_eq!(any.known(), Some(eco));
+            assert_eq!(any.supported().unwrap(), eco);
+            assert_eq!(any.to_string(), eco.as_str());
+            // The same bytes as the closed type writes.
+            assert_eq!(serde_json::to_string(&any).unwrap(), wire);
+            assert_eq!(serde_json::to_string(&eco).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn any_ecosystem_keeps_an_unknown_identifier_as_sent() {
+        let any: AnyEcosystem = serde_json::from_str("\"deb\"").unwrap();
+        assert_eq!(any.as_str(), "deb");
+        assert_eq!(any.to_string(), "deb");
+        assert_eq!(any.known(), None);
+        assert_eq!(serde_json::to_string(&any).unwrap(), "\"deb\"");
+        assert_eq!(any, AnyEcosystem::from("deb"));
+        for eco in Ecosystem::ALL {
+            assert_ne!(any, eco);
+        }
+
+        let err = any.supported().unwrap_err();
+        assert!(matches!(&err, Error::UnsupportedEcosystem { eco } if eco == "deb"));
+        assert_eq!(
+            err.to_string(),
+            "this version of sreg does not support the `deb` ecosystem (it supports composer, \
+             npm, cargo, nuget, generic, swift, maven and oci); upgrade sreg if a newer release adds it"
+        );
+    }
+
+    #[test]
+    fn any_ecosystem_matches_case_exactly_and_never_renames() {
+        // As for `Ecosystem`, only the lower-case identifier is the known ecosystem; any
+        // other spelling is not normalised but kept as an unknown identifier.
+        for name in ["NPM", "Npm", " npm", ""] {
+            let any: AnyEcosystem = serde_json::from_value(name.into()).unwrap();
+            assert_eq!(any.known(), None, "{name:?}");
+            assert_eq!(serde_json::to_value(&any).unwrap(), name, "{name:?}");
+        }
+        // A known identifier always becomes the known ecosystem, however it is built.
+        assert_eq!(AnyEcosystem::from("npm").known(), Some(Ecosystem::Npm));
+        assert_eq!(
+            AnyEcosystem::from("npm".to_owned()),
+            AnyEcosystem::from(Ecosystem::Npm)
+        );
+    }
+
+    #[test]
+    fn any_ecosystem_is_a_string_on_the_wire() {
+        assert!(serde_json::from_str::<AnyEcosystem>("7").is_err());
+        assert!(serde_json::from_str::<AnyEcosystem>("null").is_err());
+        assert!(serde_json::from_str::<AnyEcosystem>("{}").is_err());
     }
 
     #[test]
@@ -311,5 +469,6 @@ mod tests {
             serde_json::from_str::<Ecosystem>("\"maven\"").unwrap(),
             Ecosystem::Maven
         );
+        assert_eq!(serde_json::to_string(&Ecosystem::Oci).unwrap(), "\"oci\"");
     }
 }

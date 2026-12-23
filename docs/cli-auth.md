@@ -1,10 +1,10 @@
 # `sreg auth`: credentials for package managers
 
 `sreg auth <eco>` hands the registry token to Composer, npm, cargo, NuGet, the Swift
-Package Manager or Maven/Gradle. It either writes the token into the package manager's
-credentials file (`--write <file>`) or prints what puts it in place: one line for the
+Package Manager, Maven/Gradle or container tools (`oci`). It either writes the token into the
+package manager's credentials file (`--write <file>`) or prints what puts it in place: one line for the
 environment, a `dotnet nuget add source` command (NuGet), a `swift package-registry login`
-command (Swift), or `settings.xml` and Gradle snippets (Maven).
+command (Swift), a `docker login` command (OCI), or `settings.xml` and Gradle snippets (Maven).
 
 Generic packages have no package manager:
 `sreg generic get <name> [<version>|<constraint>|latest] [--label k=v]... [--sole]` uses
@@ -13,7 +13,7 @@ token it reads the registry's public feed (`/public/generic/…`) and says so on
 the same `--oidc [--oidc-project <PROJECT>]` pair; only `sreg auth` calls it `--project`.
 
 ```text
-sreg auth <composer|npm|cargo|nuget|swift|maven> [--oidc [--project <PROJECT>]] [--write <FILE>]
+sreg auth <composer|npm|cargo|nuget|swift|maven|oci> [--oidc [--project <PROJECT>]] [--write <FILE>]
           [--registry-name <NAME>] [--registry <URL>] [--token <TOKEN>] [--json]
 ```
 
@@ -56,6 +56,7 @@ step that installs packages.
 | `cargo`    | `export CARGO_REGISTRIES_<NAME>_TOKEN='<token>'`                                                                             |
 | `nuget`    | `dotnet nuget add source '<registry>/nuget/index.json' -n '<name>' -u '<login>' -p '<password>' --store-password-in-clear-text` |
 | `swift`    | `swift package-registry login '<registry>/swift' --username '<login>' --password '<password>'`                                 |
+| `oci`      | `printf '%s' '<password>' \| docker login '<host>' --username '<login>' --password-stdin`                                      |
 | `maven`    | a `settings.xml` `<server>` snippet and a Gradle `credentials` snippet, see below                                            |
 
 - `<host>` is the registry's host name, followed by `:<port>` when the URL has an explicit
@@ -82,6 +83,9 @@ step that installs packages.
   CI, writing `~/.netrc` directly (`sreg auth swift --write ~/.netrc`) avoids any prompt.
   The registry itself is configured with
   `swift package-registry set '<registry>/swift' --scope <scope>`, which `sreg` does not run.
+- The Docker command is meant for `eval "$(sreg auth oci)"`, too. `podman login`, `helm registry
+  login` and `oras login` take the same arguments, which a note on stderr says. These tools
+  address a registry by its host alone, so a registry URL with a path is refused.
 - For Maven, two snippets are printed, each preceded by a comment line naming where it
   goes:
 
@@ -111,7 +115,9 @@ for example to set the variable from a GitHub Actions step without shell quoting
 `nuget` it is `{ "eco": "nuget", "source": "<url>", "name": "<name>", "username":
 "<login>", "password": "<password>", "command": "<printed command>" }`, for `swift` it is
 `{ "eco": "swift", "registry": "<registry>/swift", "username": "<login>", "password":
-"<password>", "command": "<printed command>" }`, and for `maven` it is `{ "eco": "maven",
+"<password>", "command": "<printed command>" }`, for `oci` it is `{ "eco": "oci", "host":
+"<host>", "username": "<login>", "password": "<password>", "command": "<printed command>" }`, so
+that a script can hand the password to `docker login` itself, and for `maven` it is `{ "eco": "maven",
 "id": "<name>", "username": "<login>", "password": "<password>", "settingsXml": "<server
 snippet>", "gradle": "<credentials snippet>" }`.
 
@@ -120,7 +126,8 @@ The printed line contains the token; treat the output as a secret.
 ## With `--write <file>`: credentials file
 
 The file is updated in place when it exists and created otherwise (missing parent
-directories are created; a new file gets mode `0600` on Unix). Other content is kept.
+directories are created; a new file gets mode `0600` on Unix). Other content is kept. `oci` does
+not take `--write`: `docker login` and the other tools write their own files.
 
 | Ecosystem  | Typical file                     | Entry written                                    |
 | ---------- | -------------------------------- | ------------------------------------------------ |
@@ -196,6 +203,11 @@ sreg auth nuget --oidc --project shop-frontend --write nuget.config
 eval "$(sreg auth swift)"
 sreg auth swift --oidc --write ~/.netrc
 
+# Docker: sign in for `docker pull`, here from a script that does its own quoting.
+login="$(sreg auth oci --json)"
+jq -j .password <<< "$login" |
+  docker login "$(jq -r .host <<< "$login")" --username "$(jq -r .username <<< "$login")" --password-stdin
+
 # Maven: add the server to the user's settings.xml.
 sreg auth maven --oidc --write ~/.m2/settings.xml
 ```
@@ -203,7 +215,7 @@ sreg auth maven --oidc --write ~/.m2/settings.xml
 ## Exit codes
 
 `0` on success, `1` on any error (no registry URL, no token, OIDC not available, a
-credentials file that cannot be parsed or written).
+credentials file that cannot be parsed or written, `oci` with a registry URL that has a path).
 
 ## `--login`: a token from the browser
 

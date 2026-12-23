@@ -17,7 +17,7 @@ pub struct Cli {
 }
 
 /// Options accepted by every command.
-#[derive(Args)]
+#[derive(Args, Clone)]
 #[command(next_help_heading = "Global options")]
 pub struct GlobalArgs {
     /// Base URL of the registry, e.g. https://packages.example.com; it may carry the
@@ -113,6 +113,13 @@ pub enum Command {
         command: MavenCommand,
     },
 
+    /// Publish Docker and OCI images and manage their tags
+    #[cfg(feature = "oci")]
+    Oci {
+        #[command(subcommand)]
+        command: OciCommand,
+    },
+
     /// Show the identity and grants of the current token
     Whoami,
 
@@ -171,6 +178,26 @@ impl Command {
             Command::Maven {
                 command: MavenCommand::Publish(_),
             } => "maven publish",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Publish(_),
+            } => "oci publish",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Tag(_),
+            } => "oci tag",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Untag(_),
+            } => "oci untag",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Gc(_),
+            } => "oci gc",
+            #[cfg(feature = "oci")]
+            Command::Oci {
+                command: OciCommand::Prune(_),
+            } => "oci prune",
             Command::Whoami => "whoami",
             Command::Yank(_) => "yank",
             Command::Unyank(_) => "unyank",
@@ -448,6 +475,260 @@ pub struct MavenPublishArgs {
     pub passthrough: Vec<std::ffi::OsString>,
 }
 
+#[cfg(feature = "oci")]
+#[derive(Subcommand)]
+pub enum OciCommand {
+    /// Publish an image from an OCI layout or another registry, or a Helm chart
+    Publish(OciPublishArgs),
+
+    /// Point a manual tag at a published version
+    Tag(OciTagArgs),
+
+    /// Remove a manual tag
+    Untag(OciUntagArgs),
+
+    /// Scan a repository for unreferenced data and collect it (admin role)
+    Gc(OciGcArgs),
+
+    /// Delete old untagged versions of a repository that no manual tag points at
+    Prune(OciPruneArgs),
+}
+
+/// Publishes an image, or another OCI artifact, from an OCI layout or another registry
+/// (--from-registry) without recompressing anything: its digests stay the same. Layers the
+/// repository already has are not uploaded again. Artifacts in the source that are attached to
+/// the image are published after it, each as a version of its own. An artifact attached to a
+/// published image can also be published alone, to the repository without a tag. With --chart
+/// a Helm chart is published instead.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+#[command(allow_missing_positional = true)]
+pub struct OciPublishArgs {
+    /// OCI layout: a directory, or a tar such as the output of `docker buildx build
+    /// --output type=oci,dest=image.tar .` or `skopeo copy … oci-archive:image.tar`
+    #[arg(required_unless_present_any = ["from_registry", "chart"])]
+    pub source: Option<PathBuf>,
+
+    /// Repository, optionally with a tag. A tag like 1.4.2 or v1.4.2-rc.1 is the version;
+    /// any other name (stable) is a manual tag. The registry computes latest, 1 and 1.4
+    /// from the versions, so these are refused
+    #[arg(value_name = "REPO[:TAG]")]
+    pub target: String,
+
+    /// Version to publish: a name that never moves, e.g. 1.4.2 or main-abc123. Without a
+    /// version the image is stored untagged and needs a manual tag
+    #[arg(long = "version", id = "package_version", value_name = "VERSION")]
+    pub version: Option<String>,
+
+    /// Manual tag to point at the image (repeatable); it moves if it exists. When the
+    /// version is already published with the same image, only the tags are set
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+
+    /// Image to publish when the layout holds several: its reference name or its digest
+    #[arg(long, value_name = "REF")]
+    pub image: Option<String>,
+
+    #[command(flatten)]
+    pub from: OciFromArgs,
+
+    /// Publish this Helm chart as `helm push <chart> oci://<host>/<REPO>` does: a .tgz of
+    /// `helm package`, with the .prov file next to it if there is one, or the directory of a
+    /// chart. The name of the chart is appended to REPO and its version is the version, with
+    /// _ instead of +, so `helm pull oci://<host>/<REPO>/<name> --version <version>` finds it.
+    /// Prefer the .tgz: sreg packs a directory reproducibly, but not to the same bytes as
+    /// `helm package`
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["source", "from_registry", "image", "package_version"]
+    )]
+    pub chart: Option<PathBuf>,
+
+    /// Publish the image alone, without the signatures, SBOMs and other artifacts attached
+    /// to it
+    #[arg(long)]
+    pub no_referrers: bool,
+
+    /// Replace a published cosign signature, attestation or SBOM (sha256-<hex>.sig, .att or
+    /// .sbom) that differs: it is deleted first, which needs a token that may delete it, so
+    /// not one of --login
+    #[arg(long, conflicts_with_all = ["no_referrers", "login"])]
+    pub replace_signatures: bool,
+
+    /// Files uploaded (with --from-registry: also downloaded) at the same time
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = sreg_core::publish::DEFAULT_PARALLEL_UPLOADS as u8,
+        value_parser = clap::value_parser!(u8).range(1..=32)
+    )]
+    pub parallel: u8,
+
+    /// Stop after the registry has accepted the upload declaration (`init`)
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Exit with 0 instead of 2 when the version is already published (409). If it is another
+    /// image, a warning says so
+    #[arg(long)]
+    pub skip_existing: bool,
+
+    #[command(flatten)]
+    pub holders: TagHolderArgs,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+// clap does not enforce `requires` on an argument that conflicts with a given one, so what
+// goes only with --from-registry conflicts with SOURCE and --chart itself.
+/// Copying an image from another registry.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciFromArgs {
+    /// Copy this image from another registry instead of reading a layout: a reference like
+    /// alpine:3.22, ghcr.io/acme/api:1.4.2 or <repository>@sha256:<hex>. Every platform is
+    /// copied, and what is attached to the image, too
+    #[arg(long, value_name = "REF", conflicts_with_all = ["source", "image"])]
+    pub from_registry: Option<String>,
+
+    /// Copy only this platform of a multi-platform image, e.g. linux/arm64; its digest is
+    /// then the one of the platform manifest
+    #[arg(
+        long,
+        value_name = "OS/ARCH[/VARIANT]",
+        requires = "from_registry",
+        conflicts_with_all = ["source", "chart"]
+    )]
+    pub platform: Option<String>,
+
+    /// User name at the other registry [env: SREG_FROM_USERNAME, with the password in
+    /// SREG_FROM_PASSWORD]. Without one, a login saved by `docker login` in the Docker
+    /// configuration file is used; credential helpers (credsStore, credHelpers) are not
+    /// supported
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "from_registry",
+        conflicts_with_all = ["source", "chart"]
+    )]
+    pub from_username: Option<String>,
+
+    /// Read the password or access token for the other registry from standard input
+    #[arg(long, requires = "from_registry", conflicts_with_all = ["source", "chart"])]
+    pub from_password_stdin: bool,
+
+    /// Use http instead of https for the other registry; a registry on localhost always uses
+    /// http
+    #[arg(long, requires = "from_registry", conflicts_with_all = ["source", "chart"])]
+    pub from_plain_http: bool,
+}
+
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciTagArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Manual tag, e.g. stable; it moves if it exists. latest, 1 and 1.4 are computed by
+    /// the registry and cannot be set
+    pub tag: String,
+
+    /// Published version to point the tag at
+    #[arg(id = "package_version", value_name = "VERSION")]
+    pub version: String,
+
+    /// Root digest the version must have, sha256:<hex> (default: looked up in the
+    /// registry, which needs a token that may list the repository)
+    #[arg(long, value_name = "DIGEST")]
+    pub digest: Option<String>,
+
+    #[command(flatten)]
+    pub holders: TagHolderArgs,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciUntagArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Manual tag to remove; the version it points at stays
+    pub tag: String,
+
+    #[command(flatten)]
+    pub holders: TagHolderArgs,
+
+    #[command(flatten)]
+    pub oidc: OidcArgs,
+}
+
+/// Runs the full garbage-collection scan of one repository. The registry cleans up by
+/// itself; this finds what it has no record of, for example after a recovery.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciGcArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Report what a run would do and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    // No --login: a browser login never approves this operation (docs/api.md 2.6).
+    /// Authenticate with a GitHub Actions OIDC token instead of REGISTRY_TOKEN
+    #[arg(long)]
+    pub oidc: bool,
+
+    /// Project the OIDC token is issued for (requires --oidc)
+    #[arg(long, value_name = "PROJECT", requires = "oidc")]
+    pub oidc_project: Option<String>,
+}
+
+/// Deletes the untagged versions of one repository that no manual tag points at, once they are
+/// old enough, with what is attached to them. Versions with a name are never pruned. Needs the
+/// `delete` role with a grant for all versions of the repository, or `admin`.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciPruneArgs {
+    /// Repository
+    pub repo: String,
+
+    /// Delete only versions published, and without a manual tag, for at least this many days; 0 takes every age
+    /// (default: the retention period of the registry, OCI_UNTAGGED_RETENTION_DAYS; without
+    /// one, this option is needed)
+    #[arg(long, value_name = "N")]
+    pub older_than_days: Option<u32>,
+
+    /// List what would be deleted and delete nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    // No --login: a browser login never approves this operation (docs/api.md 2.6).
+    /// Authenticate with a GitHub Actions OIDC token instead of REGISTRY_TOKEN
+    #[arg(long)]
+    pub oidc: bool,
+
+    /// Project the OIDC token is issued for (requires --oidc)
+    #[arg(long, value_name = "PROJECT", requires = "oidc")]
+    pub oidc_project: Option<String>,
+}
+
+/// Moving a tag also needs the approval of the version it points at now.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct TagHolderArgs {
+    /// With --login: a version one of the tags points at now, to be approved as well
+    /// (repeatable; looked up when REGISTRY_TOKEN may read the repository). For an attached
+    /// artifact published alone: the version of the image it belongs to
+    #[arg(long = "current", value_name = "VERSION", requires = "login")]
+    pub current: Vec<String>,
+}
+
 #[cfg(feature = "generic")]
 #[derive(Subcommand)]
 pub enum GenericCommand {
@@ -595,7 +876,8 @@ pub struct DeleteArgs {
 
 #[derive(Args)]
 pub struct AuthArgs {
-    /// Package manager to configure
+    /// Package manager to configure; oci prints how to sign in with Docker, podman, Helm and
+    /// ORAS
     #[arg(value_enum)]
     pub eco: EcosystemArg,
 
@@ -615,7 +897,8 @@ pub struct AuthArgs {
 
     /// Write the credentials to this file (auth.json, .npmrc, credentials.toml,
     /// nuget.config, .netrc or settings.xml) instead of printing them; an existing file
-    /// is updated in place
+    /// is updated in place. Not for oci: container tools write their own file when they
+    /// sign in
     #[arg(long, value_name = "FILE")]
     pub write: Option<PathBuf>,
 
@@ -673,6 +956,34 @@ pub struct LoginArgs {
     pub delete_package: Vec<String>,
 }
 
+/// The ecosystem a usage error is about when this build does not know it, most likely
+/// because a newer release added it: the value clap refused for an `<ECO>` argument, or the
+/// unknown command of `sreg <eco> publish`. `args` is the command line that was parsed.
+///
+/// `None` for an ecosystem this build knows (for example `sreg auth generic`, or a publish
+/// command compiled out of this binary): clap's own message is the right one there.
+pub fn unsupported_ecosystem(err: &clap::Error, args: &[String]) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    let text = |kind| match err.get(kind) {
+        Some(ContextValue::String(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let eco = match err.kind() {
+        ErrorKind::InvalidValue if text(ContextKind::InvalidArg)? == "<ECO>" => {
+            text(ContextKind::InvalidValue)?
+        }
+        ErrorKind::InvalidSubcommand => {
+            let command = text(ContextKind::InvalidSubcommand)?;
+            args.windows(2)
+                .any(|pair| pair[0] == command && pair[1] == "publish")
+                .then_some(command)?
+        }
+        _ => return None,
+    };
+    (!eco.is_empty() && eco.parse::<Ecosystem>().is_err()).then(|| eco.to_owned())
+}
+
 /// Ecosystem selector for positional arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum EcosystemArg {
@@ -682,6 +993,7 @@ pub enum EcosystemArg {
     Nuget,
     Swift,
     Maven,
+    Oci,
 }
 
 impl From<EcosystemArg> for Ecosystem {
@@ -693,12 +1005,14 @@ impl From<EcosystemArg> for Ecosystem {
             EcosystemArg::Nuget => Ecosystem::Nuget,
             EcosystemArg::Swift => Ecosystem::Swift,
             EcosystemArg::Maven => Ecosystem::Maven,
+            EcosystemArg::Oci => Ecosystem::Oci,
         }
     }
 }
 
 /// Ecosystem selector for the administrative commands; unlike [`EcosystemArg`] it includes
-/// generic files, which have versions to yank and delete but no package manager to configure.
+/// generic files, which have versions to yank and delete but no package manager that
+/// `sreg auth` configures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum PackageEcosystemArg {
     Composer,
@@ -708,6 +1022,7 @@ pub enum PackageEcosystemArg {
     Generic,
     Swift,
     Maven,
+    Oci,
 }
 
 impl From<PackageEcosystemArg> for Ecosystem {
@@ -720,6 +1035,7 @@ impl From<PackageEcosystemArg> for Ecosystem {
             PackageEcosystemArg::Generic => Ecosystem::Generic,
             PackageEcosystemArg::Swift => Ecosystem::Swift,
             PackageEcosystemArg::Maven => Ecosystem::Maven,
+            PackageEcosystemArg::Oci => Ecosystem::Oci,
         }
     }
 }
@@ -1097,6 +1413,47 @@ mod tests {
         assert_eq!(Ecosystem::from(args.eco), Ecosystem::Npm);
         assert_eq!(args.name, "@acme/sdk");
         assert_eq!(args.version, "2.3.1");
+    }
+
+    fn refused(args: &[&str]) -> Option<String> {
+        let Err(err) = Cli::try_parse_from(args) else {
+            panic!("{args:?} should be refused");
+        };
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        unsupported_ecosystem(&err, &args)
+    }
+
+    #[test]
+    fn an_unknown_ecosystem_argument_is_recognised_as_unsupported() {
+        for args in [
+            &["sreg", "yank", "deb", "acme/app", "1.0.0"][..],
+            &["sreg", "delete", "deb", "acme/app", "--all"],
+            &["sreg", "auth", "deb"],
+            &["sreg", "deb", "publish"],
+            &[
+                "sreg",
+                "--registry",
+                "https://r.example.com",
+                "deb",
+                "publish",
+                "--dry-run",
+            ],
+        ] {
+            assert_eq!(refused(args).as_deref(), Some("deb"), "{args:?}");
+        }
+        // Other usage errors are not about an ecosystem this build does not know.
+        for args in [
+            &["sreg", "yank", "npm"][..],
+            &["sreg", "yank", "npm", "a", "1", "--nope"],
+            &["sreg", "--help"],
+            // Known, only not something `auth` can configure.
+            &["sreg", "auth", "generic"],
+            &["sreg", "deb"],
+            &["sreg", "frobnicate", "deb"],
+            &["sreg", "publish"],
+        ] {
+            assert_eq!(refused(args), None, "{args:?}");
+        }
     }
 
     #[test]

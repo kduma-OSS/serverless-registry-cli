@@ -8,6 +8,12 @@ mod login;
 mod maven_settings;
 mod netrc;
 mod nuget_config;
+#[cfg(feature = "oci")]
+mod oci;
+#[cfg(feature = "oci")]
+mod oci_publish;
+#[cfg(feature = "oci")]
+mod oci_source;
 #[cfg(any(
     feature = "composer",
     feature = "npm",
@@ -15,9 +21,21 @@ mod nuget_config;
     feature = "nuget",
     feature = "generic",
     feature = "swift",
-    feature = "maven"
+    feature = "maven",
+    feature = "oci"
 ))]
 mod publish;
+#[cfg(any(
+    feature = "composer",
+    feature = "npm",
+    feature = "cargo",
+    feature = "nuget",
+    feature = "generic",
+    feature = "swift",
+    feature = "maven",
+    feature = "oci"
+))]
+mod renewal;
 mod version;
 mod whoami;
 
@@ -33,6 +51,8 @@ use crate::cli::MavenCommand;
 use crate::cli::NpmCommand;
 #[cfg(feature = "nuget")]
 use crate::cli::NugetCommand;
+#[cfg(feature = "oci")]
+use crate::cli::OciCommand;
 #[cfg(feature = "swift")]
 use crate::cli::SwiftCommand;
 use crate::cli::{Cli, Command};
@@ -157,6 +177,14 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
             )
             .await
         }
+        #[cfg(feature = "oci")]
+        Command::Oci { command } => match command {
+            OciCommand::Publish(args) => oci_publish::publish(global, &out, args).await,
+            OciCommand::Tag(args) => oci::tag(global, &out, args).await,
+            OciCommand::Untag(args) => oci::untag(global, &out, args).await,
+            OciCommand::Gc(args) => oci::gc(global, &out, args).await,
+            OciCommand::Prune(args) => oci::prune(global, &out, args).await,
+        },
         #[cfg(feature = "generic")]
         Command::Generic {
             command: GenericCommand::Publish(args),

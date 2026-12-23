@@ -1,17 +1,18 @@
 # sreg
 
 `sreg` is the command-line tool of **Serverless Registry**, a private, serverless
-package registry for Composer, npm, cargo, NuGet, Swift, Maven and generic files hosted
-on Cloudflare (Workers, R2 and KV).
+package registry for Composer, npm, cargo, NuGet, Swift, Maven, Docker/OCI images, Helm charts
+and generic files hosted on Cloudflare (Workers, R2 and KV).
 
 `sreg` is the only way to publish a version. It packages the project (natively for
 Composer, through `npm pack`, `cargo package`, `dotnet pack` and `swift package
 archive-source` for npm, cargo, NuGet and Swift; Maven and Gradle builds deploy into a
-local directory that `sreg` publishes from), uploads the files straight to R2 through
+local directory that `sreg` publishes from; images are read from an OCI layout or copied from another registry), uploads the files straight to R2 through
 presigned URLs and commits the version through the registry's API. Published versions are immutable. It also downloads generic
 files and writes credentials for package managers, including GitHub Actions OIDC
 tokens. It can also yank, unyank and delete versions; the rest of the administration
-(credentials, reindexing) is done in the registry's web panel.
+(credentials, reindexing) is done in the registry's web panel, except for `sreg oci gc` and
+`sreg oci prune`.
 
 The registry itself lives in the
 [`serverless-registry-worker`](https://github.com/kduma-OSS/serverless-registry-worker)
@@ -68,13 +69,20 @@ In GitHub Actions, use the [publish action](#github-action), which does all of t
 | `sreg nuget publish [--version <v> \| --tag-prefix <p>] [--project <csproj>] [--no-symbols] [--archive <nupkg>] [-- <dotnet pack args>]` | Runs `dotnet pack <project> -o <tmp>` (the version as `-p:PackageVersion=<v>`), reads the `.nuspec` from the `.nupkg` and publishes the `.nupkg` and, unless `--no-symbols`, the `.snupkg`. With `--archive`, publishes a `.nupkg` built earlier as it is. See [Publishing a NuGet package](#publishing-a-nuget-package) and [Publishing prebuilt archives](#publishing-prebuilt-archives). |
 | `sreg swift publish --scope <scope> [--version <v> \| --tag-prefix <p>] [--path .] [--repository-url <url>] [-- <archive-source args>]` | Describes the package with `swift package dump-package`, archives it with `swift package archive-source -o <tmp>/<name>-<version>.zip` and publishes the zip with `Package.swift` and its `Package@swift-*.swift` variants as `<scope>.<name>`. The version comes from `--version` or the release tag on `HEAD`. See [Publishing a Swift package](#publishing-a-swift-package). |
 | `sreg maven publish [--version <v> \| --tag-prefix <p>] --from-dir <dir> [--coords <group:artifact>]` | Publishes one artifact version from a local Maven repository the build deployed to (`mvn deploy -DaltDeploymentRepository=local::file:./out`, or Gradle's `publish` to a `file://` repository): the effective POM as the manifest, the archive, sources, javadoc, Gradle module metadata and other files of the version directory. Arguments after `--` are rejected. See [Publishing Maven artifacts](#publishing-maven-artifacts). |
+| `sreg oci publish <layout> <repo>[:<tag>] [--version <v>] [--tag <t>]... [--image <ref>] [--no-referrers] [--replace-signatures] [--parallel <n>]` | Publishes an image from an OCI layout (a directory or a tar) with its bytes unchanged, under a version, manual tags or both, and then the signatures, SBOMs and other artifacts attached to it. See [Publishing Docker and OCI images](#publishing-docker-and-oci-images). |
+| `sreg oci publish --from-registry <ref> <repo>[:<tag>] [--platform <os/arch>] [--from-username <u> --from-password-stdin] [--from-plain-http] …` | The same with an image of another registry. See [Copying from another registry](#copying-from-another-registry). |
+| `sreg oci publish --chart <tgz\|directory> <repo> [--tag <t>]...` | Publishes a Helm chart to `<repo>/<chart name>` as `helm push` does. See [Publishing Helm charts](#publishing-helm-charts). |
+| `sreg oci tag <repo> <tag> <version> [--digest <sha256:…>]` | Points a manual tag at a published version, moving it if it exists. |
+| `sreg oci untag <repo> <tag>` | Removes a manual tag; the version stays. |
+| `sreg oci gc <repo> [--dry-run]` | Admin. Scans the whole repository for data nothing refers to and collects it, step by step until the scan is complete; `--dry-run` only reports. |
+| `sreg oci prune <repo> [--older-than-days <n>] [--dry-run]` | Admin, or a credential with the `delete` role and a grant for all versions of the repository. Deletes the untagged versions that no manual tag points at and that are at least `<n>` days old (default: the retention period of the registry, `OCI_UNTAGGED_RETENTION_DAYS`), and prints each one; `--dry-run` only lists them. |
 | `sreg generic publish <name> <version> <file>... [--label k=v]... [--meta k=v]... [--meta-file <json>] [--spec <files.json>] [--no-append]` | Publishes files as one version of a generic package. `--label` applies to every file; `--spec` lists files with their own labels instead. Files are appended to an already published version (within the registry's append window) unless `--no-append` is given. Arguments after `--` are rejected. |
 | `sreg generic get <name> [<version>\|<constraint>\|latest] [--label k=v]... [--sole] [--out <path>] [--prerelease]` | Downloads the files of a version matching the labels into `--out` after verifying size and SHA-256 and prints their paths; `--json` prints the feed entry without downloading. A `<version>` that is not an exact semver version is a constraint (npm syntax: `^1.2`, `">=1 <2"`, `1.x`) that the registry resolves to its highest matching version (`/generic/<name>/latest?version=<constraint>`, prereleases only with `--prerelease`); the resolved version is printed on stderr. Without a token (no `--token`, an empty or unset `REGISTRY_TOKEN`, no `--oidc` or `--login`) it reads the registry's public feed (`/public/generic/…`) and says so on stderr; a package that is not public then answers `404`. `--sole` fails unless the label filter selects exactly one file (`/generic/<name>/<version>/-/download`): when several match, the candidates are listed and `sreg` exits with `1`; `--out` may then also name the file to write. |
 | `sreg whoami` | Shows the project, the roles the current token may use (`read`, `publish`, `yank`, `delete`, any combination, or `admin`) and the grants of each (`GET /api/v1/whoami`). The grants are printed as the registry returns them, in the grant syntax Worker 0.6.0 shares across all ecosystems (`docs/api.md` 5.1), e.g. `*`, `=1.2.3`, `1.* \|\| 2.0.0-beta.*` or `>=2.0.0-rc.2 <3.0.0`. |
-| `sreg yank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Yanks a version: it is no longer offered for new installs, the files stay downloadable (`POST /api/v1/packages/<eco>/<name>/<version>/yank`). `<eco>` is `composer`, `npm`, `cargo`, `nuget`, `generic`, `swift` or `maven`. |
+| `sreg yank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Yanks a version: it is no longer offered for new installs, the files stay downloadable (`POST /api/v1/packages/<eco>/<name>/<version>/yank`). `<eco>` is `composer`, `npm`, `cargo`, `nuget`, `generic`, `swift`, `maven` or `oci`. |
 | `sreg unyank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Undoes a yank: the version is offered for new installs again (`POST /api/v1/packages/<eco>/<name>/<version>/unyank`); unyanking a version that is not yanked changes nothing. Needs a registry that supports it; an older one answers `404`, and `sreg` suggests checking `sreg version --registry <url>`. |
 | `sreg delete <eco> <name> <version> \| --all [--yes] [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `delete` role whose grants cover the version (a whole package needs a grant for all versions, i.e. exactly `*`; a constraint such as `1.*` is not enough). Deletes a version and its files (it can be published again), or with `--all` the whole package with every version. Asks for confirmation (typing the package name for `--all`); without a terminal `--yes` is required. |
-| `sreg auth <composer\|npm\|cargo\|nuget\|swift\|maven> [--oidc [--project <p>]] [--write <file>] [--registry-name <n>]` | Writes credentials to `auth.json`, `.npmrc`, `credentials.toml`, `nuget.config`, `.netrc` or `settings.xml`, or prints them for the environment (e.g. as `COMPOSER_AUTH`, a `dotnet nuget add source` or `swift package-registry login` command, or Maven `settings.xml` and Gradle snippets). With `--oidc`, inside a GitHub Actions job with `id-token: write`, it fetches a JWT for the registry and builds a `<project>:gh.<jwt>` token (`_:gh.<jwt>` without `--project`: the registry then finds the project from the repository the token was issued to); without it, it uses `REGISTRY_TOKEN`. See [`docs/cli-auth.md`](docs/cli-auth.md). |
+| `sreg auth <composer\|npm\|cargo\|nuget\|swift\|maven\|oci> [--oidc [--project <p>]] [--write <file>] [--registry-name <n>]` | Writes credentials to `auth.json`, `.npmrc`, `credentials.toml`, `nuget.config`, `.netrc` or `settings.xml`, or prints them for the environment (e.g. as `COMPOSER_AUTH`, a `dotnet nuget add source` or `swift package-registry login` command, or Maven `settings.xml` and Gradle snippets). `oci` always prints: a `docker login` command, or with `--json` its `host`, `username` and `password`. With `--oidc`, inside a GitHub Actions job with `id-token: write`, it fetches a JWT for the registry and builds a `<project>:gh.<jwt>` token (`_:gh.<jwt>` without `--project`: the registry then finds the project from the repository the token was issued to); without it, it uses `REGISTRY_TOKEN`. See [`docs/cli-auth.md`](docs/cli-auth.md). |
 | `sreg login [--publish <eco>:<package>@<version>]... \| [--yank <eco>:<package>@<version>]... \| [--unyank <eco>:<package>@<version>]... \| [--delete <eco>:<package>@<version>]... [--delete-package <eco>:<package>]...` | Signs in through the browser and prints `export REGISTRY_TOKEN='…'` for a short-lived token, for several commands in a row (`eval "$(sreg login)"`). Without options the token is for downloading (one hour, or longer when you tick "extended validity" on the page); with `--publish`, a publish token for exactly the listed versions (15 minutes), approved only when the credential's grants allow every one; with `--yank`, `--unyank`, `--delete` and `--delete-package`, an admin token (15 minutes) that may only yank, unyank or delete exactly what the page showed. The options of different purposes cannot be combined. The login is a password with an optional one-time code (a `login` secret of the credential); see [Signing in through the browser](#signing-in-through-the-browser). |
 | `sreg version` | Prints the version of `sreg` and, with `--registry`, the registry's version and the minimum client version it accepts. |
 
@@ -93,6 +101,11 @@ short-lived token:
 - `sreg composer publish --login` (and the other `publish` commands): a publish token for the
   one package version being published. The page lists it and approves only when the grants
   allow it; with a one-time code, a recent one is required (15 minutes).
+- `sreg oci tag --login`, `sreg oci untag --login`, `sreg oci publish --tag <t> --login`: a
+  publish token for the version being tagged and the versions the tags point at now. `sreg`
+  looks those up with `REGISTRY_TOKEN` when it may read the repository; otherwise name them
+  with `--current <version>` (and, for `oci tag`, the image with `--digest`).
+  A publish that outlasts its token asks for the same approval again and goes on.
 - `sreg yank <eco> <name> <version> --login`, `sreg unyank <eco> <name> <version> --login`,
   `sreg delete <eco> <name> <version> --login`
   (`--all --login` for a whole package): an admin token for that one operation. The page
@@ -108,11 +121,11 @@ short-lived token:
 `sreg auth --write`; the page and the password are the registry's, `sreg` never sees them.
 
 Every publish command computes the SHA-256 digest and size of each file, calls `init`,
-uploads every file with `PUT` (3 attempts with backoff; a new `init` when the presigned
-URLs expire) and calls `commit`. All of them accept `--dry-run` (stop after `init`),
+uploads the files the registry does not have yet with `PUT` (up to 4 at a time, 3 attempts
+each with backoff; a new `init` when the presigned URLs expire) and calls `commit`. All of them accept `--dry-run` (stop after `init`),
 `--skip-existing` (when the version, or an appended file, is already published, print
 `version already published, skipping` and exit with `0` instead of `2`; with `--json`
-the output is `{ "skipped": true, "eco", "name", "version" }`), and `--oidc` with an
+the output is `{ "skipped": true, "eco", "name", "version" }`, for `oci` also with the digests), and `--oidc` with an
 optional `--oidc-project <p>` (authenticate with a GitHub Actions OIDC token instead of
 `REGISTRY_TOKEN`: `<p>:gh.<jwt>`, or `_:gh.<jwt>` without `--oidc-project`, which lets
 the registry find the project from the repository the token was issued to;
@@ -135,6 +148,7 @@ result and uploads it itself. The flags `sreg` sets are reserved and rejected af
 | nuget | `dotnet pack <project>` | `-o <tmp>`, `-p:PackageVersion=<v>` from `--version` | `-c Release`, `--no-build`, `--include-symbols` |
 | swift | `swift package dump-package`, then `swift package archive-source` (both in `--path`) | `-o <tmp>/<name>-<version>.zip`; `--package-path` is reserved too (use `--path`) | `--verbose` |
 | maven | none – the build deploys into `--from-dir` first | – | – |
+| oci | none – build the image into an OCI layout first | – | – |
 | generic | none – the files are ready | – | – |
 
 ### Monorepos
@@ -504,6 +518,130 @@ jobs:
           REGISTRY_URL: https://packages.example.com
 ```
 
+## Publishing Docker and OCI images
+
+`sreg` neither runs nor contacts Docker. Write the image as an OCI layout, a directory or a
+tar, and publish that:
+
+```sh
+# one or several platforms, straight from the build
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --output type=oci,dest=image.tar .
+sreg oci publish image.tar acme/api:1.4.2 --tag stable
+
+# an image from another registry
+sreg oci publish --from-registry ghcr.io/acme/api:1.4.2 acme/api:1.4.2
+```
+
+The archive of `docker save` is not accepted, because its layers are not the ones a registry
+serves; build with `--output type=oci` or convert it with
+`skopeo copy docker-archive:image.tar oci:layout`.
+
+- **Names**: a repository has one or more lower-case parts (`acme/api`). A version (`1.4.2`,
+  or any other name given with `--version`, such as `main-abc123`) never moves. A manual
+  tag (`stable`) does: `--tag`, or a name after `:` that is not semver. The registry computes
+  `latest`, `1` and `1.4` from the versions, so these cannot be set. An image published
+  with manual tags only is stored as an untagged version, `untagged-sha256-<hex>`.
+- **Bytes**: manifests, configurations and layers are uploaded exactly as they are in the
+  layout, so digests and signatures stay valid. `sreg` checks every digest and size before
+  it contacts the registry. Blobs the repository already has are not uploaded again.
+  Skopeo itself may convert an image in Docker's own format to the OCI one while writing the
+  layout, which changes its digest; `--preserve-digests` makes it fail instead.
+- **Several images in one layout**: choose one with `--image <reference name or digest>`.
+- **Publishing again**: when the version exists with the same digest, `--tag` still sets the
+  tags and the command succeeds. With another digest it exits with `2`. With `--skip-existing`
+  and no `--tag` it succeeds, but warns about the other image and leaves out the artifacts
+  attached to the local one. `--json` then has `localDigest`, `storedDigest` and
+  `digestMismatch`; the last two are missing when the token may not list the repository.
+- **Long uploads**: an image has 12 hours to start its uploads and 23 to be committed, longer than
+  a `--login` token (15 minutes) or an OIDC token lives. When the token expires on the way,
+  `sreg` requests a new OIDC token, or asks you to approve the same request again (it keeps asking
+  for about 12 hours), and commits what is already uploaded. A static token is never replaced.
+- **`--json`** prints one document: the answer for the image, with a `referrers` list (`version`,
+  `digest`, `subject` and `status` of each attached artifact) when there are any.
+- **Attached artifacts**: what the layout holds besides the image and refers to it (`subject`,
+  or the cosign names `sha256-<hex>.sig`, `.att` and `.sbom`) is published after it, each
+  artifact as a version of its own. `--no-referrers` leaves them out. When some of them fail,
+  the image stays published and the command exits with an error; run it again to continue. A
+  cosign name exists once per image: if another artifact already has it, the command exits
+  with `2` unless you pass `--skip-existing`, or `--replace-signatures` to delete the old one
+  first (this needs a token that may delete it). An artifact for an image that is already
+  published can be published alone: `sreg oci publish sbom.tar acme/api`.
+
+Tags can be changed later; `sreg yank`, `unyank` and `delete` take `oci` too:
+
+```sh
+sreg oci tag acme/api stable 1.4.3
+sreg oci untag acme/api beta
+sreg yank oci acme/api 1.4.2
+```
+
+`sreg oci tag` looks the version's digest up in the registry and sends it along, so the tag
+cannot land on another image. A token with only the `publish` role cannot look it up: pass
+`--digest sha256:…`.
+
+`sreg oci prune` removes old untagged versions, with the artifacts attached to them. Look at
+the list first; `--older-than-days 0` takes every age:
+
+```sh
+sreg oci prune acme/api --older-than-days 30 --dry-run
+sreg oci prune acme/api --older-than-days 30
+```
+
+Clients sign in with `docker login`, which `sreg auth oci` prints with the token filled in (from
+`REGISTRY_TOKEN`, the registry URL, `--oidc` or `--login`). `podman login`, `helm registry login`
+and `oras login` take the same arguments:
+
+```sh
+eval "$(sreg auth oci --login)"
+docker pull packages.example.com/acme/api:1.4.2
+```
+
+These tools know a registry by its host alone, so they cannot use one below a path.
+
+### Copying from another registry
+
+`--from-registry` takes a reference such as `alpine:3.22` (Docker Hub), `ghcr.io/acme/api:1.4.2`
+or `quay.io/acme/api@sha256:<hex>` and copies the image with every platform and the artifacts
+attached to it, keeping all digests. The image is downloaded to a temporary directory first.
+`--platform linux/arm64` copies only one platform; its digest is then that of the platform's own
+manifest.
+
+Credentials for the other registry come from, in this order:
+
+1. `--from-username <name>` with `--from-password-stdin`,
+2. `SREG_FROM_USERNAME` and `SREG_FROM_PASSWORD`,
+3. the login `docker login` saved in `config.json` (in `DOCKER_CONFIG` or `~/.docker`). Logins
+   kept in a credential helper (`credsStore`, `credHelpers`, as Docker Desktop does) cannot be
+   read; use one of the other ways.
+
+Without any of them the image is read anonymously. `--from-plain-http` uses `http`; a registry
+on localhost always does.
+
+### Publishing Helm charts
+
+```sh
+helm package charts/web                                  # web-0.3.0.tgz
+sreg oci publish --chart web-0.3.0.tgz acme/charts
+helm pull oci://packages.example.com/acme/charts/web --version 0.3.0
+```
+
+The result is the one of `helm push web-0.3.0.tgz oci://packages.example.com/acme/charts`: as
+with Helm, the name of the chart is appended to the repository, so `acme/charts` and the chart
+`web` make `acme/charts/web`, which is also the name grants have to cover. The version is that of
+the chart, with `_` instead of `+` (`1.4.2+build.7` is stored as `1.4.2_build.7`; Helm converts
+it both ways, so `--version 1.4.2+build.7` works). `--version` and `:<tag>` are therefore refused;
+`--tag` sets manual tags. A provenance file next to the archive (`web-0.3.0.tgz.prov`, from
+`helm package --sign`) is published with it. The chart name must be a valid part of a repository
+name, so lower case.
+
+`--chart` also takes the directory of a chart, which `sreg` packs itself, honouring
+`.helmignore`; its dependencies must already be in `charts/` (`helm dependency update`). The same
+files always give the same digest, but not the one of an archive of `helm package`. Prefer the
+archive when other tools or people have to get identical bytes. As Helm does, the manifest of an
+archive records the time the file was last modified: publishing a copy with another time gives
+another digest, which the registry refuses for an existing version.
+
 ## GitHub Action
 
 The composite actions of
@@ -654,7 +792,7 @@ the workflow file.
 | --- | --- |
 | `0` | Success. |
 | `1` | Generic error (including invalid usage). |
-| `2` | Already published: the version exists (`409 version_exists`), or a file being appended exists (`409 file_exists`). With `--skip-existing` this is `0`. |
+| `2` | Already published: the version exists (`409 version_exists`), or a file being appended exists (`409 file_exists`), or an image cannot be tagged because its version or a tag name is taken by another one. With `--skip-existing` this is `0`. |
 | `3` | This client is too old for the registry (`426`); the message names the minimum version and links to the releases. |
 
 ## Compatibility
@@ -662,7 +800,8 @@ the workflow file.
 `sreg` and the registry are released independently. `sreg` sends its version in
 `X-Client-Version`; the registry answers with the oldest version it accepts in
 `X-Min-Client-Version` and rejects older clients with `426`, which `sreg` reports with
-the minimum version and a link to the releases (exit code `3`).
+the minimum version and a link to the releases (exit code `3`). A registry may ask for a newer client for `oci`
+alone; the other ecosystems then keep working.
 `sreg version --registry <url>` shows the registry's version and its minimum client
 version. The registry keeps its API (`/api/v1`) for at least one minor release after a
 change, with one documented exception in Worker 0.6.0: credential and public-access
@@ -679,7 +818,7 @@ enough. See
 ## Building a smaller binary
 
 Each ecosystem is a Cargo feature of the `sreg-cli` crate: `composer`, `npm`, `cargo`,
-`nuget`, `generic`, `swift` and `maven`, all enabled by default. A binary for a single ecosystem:
+`nuget`, `generic`, `swift`, `maven` and `oci`, all enabled by default. A binary for a single ecosystem:
 
 ```
 cargo build --release -p sreg-cli --no-default-features --features composer

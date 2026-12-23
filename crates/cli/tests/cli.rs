@@ -27,6 +27,8 @@ fn help_lists_all_commands() {
         "swift",
         #[cfg(feature = "maven")]
         "maven",
+        #[cfg(feature = "oci")]
+        "oci",
     ];
     for command in commands {
         assert = assert.stdout(predicate::str::contains(command));

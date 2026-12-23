@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         # A binary with a single ecosystem, or with none, must build and pass its tests.
-        features: [composer, npm, cargo, nuget, generic, swift, maven, ""]
+        features: [composer, npm, cargo, nuget, generic, swift, maven, oci, ""]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
