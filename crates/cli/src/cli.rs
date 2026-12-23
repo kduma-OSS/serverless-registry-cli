@@ -474,7 +474,7 @@ pub struct MavenPublishArgs {
 #[cfg(feature = "oci")]
 #[derive(Subcommand)]
 pub enum OciCommand {
-    /// Publish an image from an OCI layout or another registry, byte for byte
+    /// Publish an image from an OCI layout or another registry, or a Helm chart
     Publish(OciPublishArgs),
 
     /// Point a manual tag at a published version
@@ -488,17 +488,18 @@ pub enum OciCommand {
 }
 
 /// Publishes an image, or another OCI artifact, from an OCI layout or another registry
-/// (--from-registry) without recompressing anything: its digests stay the same. Layers the repository already has are not uploaded
-/// again. Artifacts in the source that are attached to the image are published after it, each
-/// as a version of its own. An artifact attached to a published image can also be published
-/// alone, to the repository without a tag.
+/// (--from-registry) without recompressing anything: its digests stay the same. Layers the
+/// repository already has are not uploaded again. Artifacts in the source that are attached to
+/// the image are published after it, each as a version of its own. An artifact attached to a
+/// published image can also be published alone, to the repository without a tag. With --chart
+/// a Helm chart is published instead.
 #[cfg(feature = "oci")]
 #[derive(Args)]
 #[command(allow_missing_positional = true)]
 pub struct OciPublishArgs {
     /// OCI layout: a directory, or a tar such as the output of `docker buildx build
     /// --output type=oci,dest=image.tar .` or `skopeo copy … oci-archive:image.tar`
-    #[arg(required_unless_present = "from_registry")]
+    #[arg(required_unless_present_any = ["from_registry", "chart"])]
     pub source: Option<PathBuf>,
 
     /// Repository, optionally with a tag. A tag like 1.4.2 or v1.4.2-rc.1 is the version;
@@ -523,6 +524,19 @@ pub struct OciPublishArgs {
 
     #[command(flatten)]
     pub from: OciFromArgs,
+
+    /// Publish this Helm chart as `helm push <chart> oci://<host>/<REPO>` does: a .tgz of
+    /// `helm package`, with the .prov file next to it if there is one, or the directory of a
+    /// chart. The name of the chart is appended to REPO and its version is the version, with
+    /// _ instead of +, so `helm pull oci://<host>/<REPO>/<name> --version <version>` finds it.
+    /// Prefer the .tgz: sreg packs a directory reproducibly, but not to the same bytes as
+    /// `helm package`
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["source", "from_registry", "image", "package_version"]
+    )]
+    pub chart: Option<PathBuf>,
 
     /// Publish the image alone, without the signatures, SBOMs and other artifacts attached
     /// to it
@@ -560,7 +574,7 @@ pub struct OciPublishArgs {
 }
 
 // clap does not enforce `requires` on an argument that conflicts with a given one, so what
-// goes only with --from-registry conflicts with SOURCE itself.
+// goes only with --from-registry conflicts with SOURCE and --chart itself.
 /// Copying an image from another registry.
 #[cfg(feature = "oci")]
 #[derive(Args)]
@@ -577,7 +591,7 @@ pub struct OciFromArgs {
         long,
         value_name = "OS/ARCH[/VARIANT]",
         requires = "from_registry",
-        conflicts_with = "source"
+        conflicts_with_all = ["source", "chart"]
     )]
     pub platform: Option<String>,
 
@@ -589,17 +603,17 @@ pub struct OciFromArgs {
         long,
         value_name = "NAME",
         requires = "from_registry",
-        conflicts_with = "source"
+        conflicts_with_all = ["source", "chart"]
     )]
     pub from_username: Option<String>,
 
     /// Read the password or access token for the other registry from standard input
-    #[arg(long, requires = "from_registry", conflicts_with = "source")]
+    #[arg(long, requires = "from_registry", conflicts_with_all = ["source", "chart"])]
     pub from_password_stdin: bool,
 
     /// Use http instead of https for the other registry; a registry on localhost always uses
     /// http
-    #[arg(long, requires = "from_registry", conflicts_with = "source")]
+    #[arg(long, requires = "from_registry", conflicts_with_all = ["source", "chart"])]
     pub from_plain_http: bool,
 }
 

@@ -36,8 +36,9 @@ crates/
   eco-generic/   # arbitrary files as generic package versions
   eco-swift/     # packaging through `swift package archive-source` and `dump-package`
   eco-maven/     # Maven artifacts from a local file repository, effective POM parsing
-  eco-oci/       # Docker and OCI images from OCI layouts (directory or tar), manifest graph,
-                 # naming rules; pure Rust, no container tool is run
+  eco-oci/       # Docker and OCI images from OCI layouts (directory or tar) and other
+                 # registries, attached artifacts, Helm charts, manifest graph, naming
+                 # rules; pure Rust, no container tool is run
   cli/           # clap command tree, text and `--json` output, exit codes; one Cargo
                  # feature per ecosystem (all enabled by default)
 scripts/         # bump-version.mjs (release version and changelog) and its tests

@@ -8,6 +8,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod chart;
 pub mod graph;
 pub mod layout;
 pub mod name;

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use sreg_core::{Error, Workdir};
 use tokio::task::JoinSet;
 
@@ -12,7 +12,7 @@ use super::{Platform, RemoteRegistry};
 use crate::graph::{
     platform_name, Descriptor, Graph, Role, INDEX_TYPES, MAX_MANIFESTS, MAX_MANIFEST_BYTES,
 };
-use crate::layout::attached_error;
+use crate::layout::{attached_error, write_index};
 use crate::referrer::cosign_names;
 
 /// What to copy besides the image, and how.
@@ -267,7 +267,10 @@ impl RemoteImage {
         self.registry
             .download_all(&blobs, &directory, options.parallel.max(1), progress)
             .await?;
-        write_index(layout.path(), &entries)?;
+        let listed = entries
+            .iter()
+            .map(|entry| (&entry.graph.blobs[0].descriptor, entry.name.as_deref()));
+        write_index(layout.path(), listed)?;
         Ok(LocalImage { layout, digest })
     }
 }
@@ -356,27 +359,4 @@ impl RemoteRegistry {
             });
         }
     }
-}
-
-fn write_index(layout: &Path, entries: &[Entry]) -> Result<(), Error> {
-    let manifests: Vec<Value> = entries
-        .iter()
-        .map(|entry| {
-            let root = &entry.graph.blobs[0].descriptor;
-            let mut value = json!({
-                "mediaType": root.media_type, "digest": root.digest, "size": root.size
-            });
-            if let Some(name) = &entry.name {
-                value["annotations"] = json!({ "org.opencontainers.image.ref.name": name });
-            }
-            value
-        })
-        .collect();
-    let index = json!({ "schemaVersion": 2, "manifests": manifests });
-    std::fs::write(layout.join("index.json"), serde_json::to_vec(&index)?)?;
-    std::fs::write(
-        layout.join("oci-layout"),
-        br#"{"imageLayoutVersion":"1.0.0"}"#,
-    )?;
-    Ok(())
 }

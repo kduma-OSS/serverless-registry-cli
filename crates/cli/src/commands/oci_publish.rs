@@ -6,7 +6,7 @@ use anyhow::{bail, Context};
 use serde::Serialize;
 use sreg_core::publish::{PublishOptions, Retag};
 use sreg_core::{Client, Ecosystem, Error, Package, PackageOptions};
-use sreg_eco_oci::name::{Reference, Target};
+use sreg_eco_oci::name::Target;
 use sreg_eco_oci::referrer::cosign_subject;
 use sreg_eco_oci::{root_digest, OciImage, OciPackager, Referrer};
 
@@ -21,9 +21,7 @@ pub async fn publish(
     out: &Output,
     args: &OciPublishArgs,
 ) -> anyhow::Result<()> {
-    let reference = Reference::parse(&args.target)?;
-    let target = Target::resolve(&reference, args.version.as_deref(), &args.tags)?;
-    let source = oci_source::open(out, args, &target).await?;
+    let (target, source) = oci_source::open(out, args).await?;
     let options = PackageOptions {
         path: source.layout.clone(),
         version: target.version.clone(),

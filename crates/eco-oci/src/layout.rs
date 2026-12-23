@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use sreg_core::digest::{copy_hashed, sha256_file};
 use sreg_core::{Error, Workdir};
 
@@ -400,6 +400,32 @@ impl Layout {
         }
         Ok(Some(bytes))
     }
+}
+
+/// Writes `index.json` and `oci-layout` into `directory`; every entry is a root descriptor
+/// and the reference name of it, if any.
+pub(crate) fn write_index<'a>(
+    directory: &Path,
+    entries: impl Iterator<Item = (&'a Descriptor, Option<&'a str>)>,
+) -> Result<(), Error> {
+    let manifests: Vec<Value> = entries
+        .map(|(root, name)| {
+            let mut value = json!({
+                "mediaType": root.media_type, "digest": root.digest, "size": root.size
+            });
+            if let Some(name) = name {
+                value["annotations"] = json!({ REF_NAME: name });
+            }
+            value
+        })
+        .collect();
+    let index = json!({ "schemaVersion": 2, "manifests": manifests });
+    std::fs::write(directory.join(INDEX_FILE), serde_json::to_vec(&index)?)?;
+    std::fs::write(
+        directory.join(LAYOUT_FILE),
+        br#"{"imageLayoutVersion":"1.0.0"}"#,
+    )?;
+    Ok(())
 }
 
 fn blob_name(descriptor: &Descriptor) -> String {

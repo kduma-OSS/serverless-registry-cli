@@ -1,12 +1,13 @@
-//! Where `sreg oci publish` takes an image from: an OCI layout, or another registry, whose
-//! image is copied into a temporary layout first.
+//! Where `sreg oci publish` takes an image from: an OCI layout, or another registry or a Helm
+//! chart, from which a temporary layout is made first.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use sreg_core::{Error, Workdir};
-use sreg_eco_oci::name::Target;
+use sreg_eco_oci::chart::Chart;
+use sreg_eco_oci::name::{validate_repository, Reference, Target};
 use sreg_eco_oci::referrer::version_name;
 use sreg_eco_oci::remote::{
     docker_config_path, docker_login, CopyEvent, CopyOptions, Credentials, DockerLogin,
@@ -33,8 +34,51 @@ pub struct Source {
     _workdir: Option<Workdir>,
 }
 
-/// Opens the source the arguments name; `target` is what it is published as.
-pub async fn open(out: &Output, args: &OciPublishArgs, target: &Target) -> anyhow::Result<Source> {
+/// Opens the source the arguments name, and returns what it is published as.
+pub async fn open(out: &Output, args: &OciPublishArgs) -> anyhow::Result<(Target, Source)> {
+    let reference = Reference::parse(&args.target)?;
+    if let Some(path) = &args.chart {
+        return chart(path, reference, &args.tags);
+    }
+    let target = Target::resolve(&reference, args.version.as_deref(), &args.tags)?;
+    let source = open_image(out, args, &target).await?;
+    Ok((target, source))
+}
+
+/// A chart goes where `helm push` puts it: to `<repository>/<name of the chart>`, tagged with
+/// its version.
+fn chart(path: &Path, reference: Reference, tags: &[String]) -> anyhow::Result<(Target, Source)> {
+    if let Some(tag) = reference.tag {
+        bail!(
+            "with --chart the version comes from the chart, so pass `{}` without `:{tag}`; for a \
+             manual tag use --tag",
+            reference.repository
+        );
+    }
+    let chart = Chart::open(path)
+        .with_context(|| format!("failed to read the chart {}", path.display()))?;
+    let repository = format!("{}/{}", reference.repository, chart.name);
+    validate_repository(&repository)
+        .with_context(|| format!("the chart `{}` cannot be published", chart.name))?;
+    let reference = Reference {
+        repository,
+        tag: None,
+    };
+    let source = Source {
+        layout: chart.layout.path().to_path_buf(),
+        image: Some(chart.digest),
+        name: format!("the chart {}", path.display()),
+        _workdir: Some(chart.layout),
+    };
+    let target = Target::resolve(&reference, Some(&chart.version), tags)?;
+    Ok((target, source))
+}
+
+async fn open_image(
+    out: &Output,
+    args: &OciPublishArgs,
+    target: &Target,
+) -> anyhow::Result<Source> {
     if let Some(reference) = &args.from.from_registry {
         let reference = ImageReference::parse(reference)?;
         let copied = copy(out, args, target, &reference)
