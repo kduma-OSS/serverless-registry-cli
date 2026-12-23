@@ -10,8 +10,8 @@ registry (`/v2/…`, section 14) are not part of `/api/v1`, but the CLI and the 
 clients depend on their exact shape, so they are specified here. Section 12 records details of
 the npm and cargo read protocols that the spec leaves open, and section 13 the anonymous public
 entry point `/public/…` of every read protocol. The OCI parts (6.31 to 6.34, section 14 and the
-`oci` rules of 6.4 and 6.5) are not released yet and partly not implemented; see the note at
-the top of section 14.
+`oci` rules of 6.4 and 6.5) apply only where `oci` is enabled; see the note at the top of
+section 14.
 
 Changes to this document must be backwards compatible (new optional request fields, new
 response fields, new endpoints, new error codes) or must introduce `/api/v2`. When a new path
@@ -154,7 +154,7 @@ the contract allows:
 | `MAX_UPLOAD_BYTES`            | `536870912` (512 MiB)                          | largest `size` of each file in `init`                                                                                                                                                                                                                                                                                                                     |
 | `APPEND_WINDOW_HOURS`         | `24`                                           | how long after `published` files may still be appended to a version (6.4.1)                                                                                                                                                                                                                                                                               |
 | `MAX_PUBLISH_SCOPES`          | `20`                                           | most `scopes` a publish login (2.6, 6.20) can name; 1 to 100, anything else means the default                                                                                                                                                                                                                                                             |
-| `OCI_UNTAGGED_RETENTION_DAYS` | unset (off)                                    | not implemented yet (section 14); when set, the hourly cron prunes untagged `oci` versions older than this many days, and it is the default `olderThanDays` of `prune` (6.34)                                                                                                                                                                             |
+| `OCI_UNTAGGED_RETENTION_DAYS` | unset (off)                                    | a whole number from 1 to 36500, anything else means off; when set, the hourly cron prunes untagged `oci` versions at least this many days old, and it is the default `olderThanDays` of `prune` (6.34)                                                                                                                                                    |
 | `TOKEN_PREFIX`                | empty                                          | optional token prefix (2.1)                                                                                                                                                                                                                                                                                                                               |
 | `SESSION_SECRET`              | none (a secret)                                | HMAC key of the panel session cookie (2.3); while it is unset, a panel login answers `500 internal_error` naming the setting; rotating it invalidates every session                                                                                                                                                                                       |
 
@@ -1372,8 +1372,8 @@ a `GET` response can be sent back after editing its grants, like `dependencies`.
 
 Rows 6.12 to 6.16 and 6.24 to 6.30 are `/api/v2` paths: the same method and path under
 `/api/v1` answers `410 gone` (1.1), except the `PATCH` of 6.25.2, which is new in `/api/v2`
-(`404`). Every other row is `/api/v1`. Rows 6.31 to 6.34 exist only for the `oci` ecosystem
-and are not released yet; 6.34 is not implemented (section 14).
+(`404`). Every other row is `/api/v1`. Rows 6.31 to 6.34 exist only for the `oci` ecosystem,
+which has to be enabled (section 14).
 
 ### 6.1 Auth entry identifiers
 
@@ -1546,17 +1546,24 @@ Rules per ecosystem:
   `400 invalid_request`: the names of the automatic tags (`latest`, `N`, `N.M`, `vN`, `vN.M`;
   14.2), and the internal names (`untagged-sha256-…`, `sha256-<hex>`, `sha256-<hex>.sig`,
   `.att`, `.sbom`) unless they are used as follows. A publish without a version name of its
-  own (one that sets only manual tags, or a referrer) sends
+  own (one that sets only manual tags, or a referrer with a `subject`) sends
   `untagged-sha256-<hex of the root digest>`. A legacy cosign artifact (spec, "OCI module")
-  is sent under its cosign name, `sha256-<hex of the subject digest>.sig`, `.att` or `.sbom`.
+  is sent under its cosign name, `sha256-<hex of the subject digest>.sig`, `.att` or `.sbom`; a
+  `subject` in its root manifest must be the same digest, and its files must not include that
+  digest as a manifest. A root manifest with a `subject` under any other version name is
+  `400 invalid_request`. Only the root counts: a `subject` in a platform manifest of an index
+  changes nothing.
   The Worker derives the kind of the version (`image`, `untagged`, `referrer`) and stores it
   in the manifest. A version name that is a manual tag of the repository is
   `409 tag_conflict`.
 - A referrer (a root manifest with a `subject`, or a legacy cosign artifact) is authorised
   through the owners of its subject, the versions of the repository that contain the subject
   digest: at least one owner must be covered by the credential's `publish` grants and, for a
-  login token, by its `scopes`; otherwise `403 forbidden`. A subject with 16 referrers
-  already is `409 referrer_limit`.
+  login token, by its `scopes`; otherwise, and when the subject has no owner at all,
+  `403 forbidden`. The referrer's own version name needs no grant and no scope: the approval for
+  an image covers its referrers. When an owner is a referrer itself, its own owners count. A
+  subject with 16 referrers already (both kinds together) is `409 referrer_limit`. A referrer
+  cannot have manual tags: `manifest.tags` that is not empty is `400 invalid_request`.
 
 `manifest` per ecosystem:
 
@@ -1823,7 +1830,7 @@ Response `200`:
 | Field      | Type     | Description                                                                                                                    |
 | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `uploadId` | string   | opaque identifier, `[A-Za-z0-9_-]{16,64}`; pass it to `commit`                                                                 |
-| `expires`  | string   | when every `putUrl` of this upload stops working (10 minutes after `init`)                                                     |
+| `expires`  | string   | when every `putUrl` of this upload stops working: 10 minutes after `init`, for `oci` 12 hours                                  |
 | `uploads`  | object[] | one entry per file of the request, in the same order (for `oci`: per file that is not in `present`)                            |
 | `present`  | string[] | `oci` only, always present there: the names of the declared files that need no upload (below); absent for the other ecosystems |
 
@@ -1846,7 +1853,7 @@ For **oci** the response to the example above is:
 ```json
 {
   "uploadId": "01JBX9T6Q4ZK3M8N2P5R7S9V0W",
-  "expires": "2026-10-28T10:22:00Z",
+  "expires": "2026-10-28T22:12:00Z",
   "present": ["sha256-dac1d7cfa95021764849fd102524e141488c5e3a90f861dbb5a12d9ac8584f85"],
   "uploads": [
     {
@@ -1885,7 +1892,9 @@ state document is written too often) and `503 repository_unavailable`.
 
 A pending `init` reserves neither the version nor the file names: two uploads of the same
 version may coexist, and `commit` checks the rules again (6.5). Uncommitted uploads are deleted
-by the hourly cron after 24 hours. An `oci` upload has to be committed within 23 hours. The first
+by the hourly cron after 24 hours. For `oci` a `PUT` has to start within 12 hours of `init` (one
+that has started may finish later) and the upload has to be committed within 23 hours; until then
+neither the cron nor garbage collection touches it. The first
 `init` of an `oci` repository creates its state document. `--dry-run` stops after this call.
 
 #### 6.4.1 Appending files to an existing version
@@ -2075,6 +2084,11 @@ under `/v2/`: `…/manifests/sha256:<hex>` for a `manifest` file and `…/blobs/
 - `409 tag_conflict`, `409 referrer_limit`, `403 forbidden` (the tags or the owners of the
   subject are no longer within the `publish` grants or scopes): the rules of 6.4, checked
   again at commit time.
+
+The upload of a large image can outlast the token that `init` was called with (a publish login
+token lives 15 minutes, 2.6, a GitHub Actions token less). `commit` accepts any valid token of the
+same project that covers the version, so the client gets a new one and commits the same
+`uploadId`.
 
 A repeated `commit` with the same `uploadId` returns the same `201` body, as for every
 ecosystem. A commit that stopped before step 3 can
@@ -2275,11 +2289,14 @@ again. Dist-tags move as for yank.
 For `oci` the blobs are shared, so a delete removes the version and not the blobs. One
 conditional write of the state document deletes the version with the manual tags that point at
 it and records its blobs as garbage-collection candidates; its manifest and index entries are
-then removed. The request runs no collection: the hourly cron (or 6.33) deletes the blobs that no
+then removed. Unless referrers are affected (below) the request runs no collection: the hourly
+cron (or 6.33) deletes the blobs that no
 other version references, not earlier than 24 hours after their upload. A version whose manifest
 is missing or damaged can be deleted too; only 6.33 then finds its blobs. A referrer is removed
-with the version only when the version was the last owner of its subject. Additional errors of
-`oci`: `429 rate_limited`, `503 repository_unavailable`.
+with the version only when the version was the last owner of its subject. When it
+may have been, the request runs collection with a small budget; what that does not finish the hourly
+cron does. A referrer without an owner cannot be read from the delete on, but 6.6 lists it until
+it is removed. Additional errors of `oci`: `429 rate_limited`, `503 repository_unavailable`.
 
 Response `200`:
 
@@ -2338,7 +2355,7 @@ Response `200`:
 For `oci`, the publish and the delete of a version write and remove its index entries
 themselves, and `reindex` writes the entries of all live versions again from their manifests. It
 only adds; entries that belong to no version are found by 6.33. The state document (versions,
-yanks, manual tags) is not changed. Referrers are included once they are implemented. The
+yanks, manual tags) is not changed. The entries of referrers (14.7) are included. The
 optional body `{ "cursor": "<opaque>" }` continues a reindex, which works in steps:
 
 ```json
@@ -3101,7 +3118,7 @@ only when the stored root digest equals the local one.
   not be reserved: a semver-like name, the name of an automatic tag (`latest`, `N`, `N.M`,
   `vN`, `vN.M`) and the internal names (`untagged-sha256-…`, `sha256-<hex>` with or without
   `.sig`, `.att`, `.sbom`) are `400 invalid_request`. A name that is a version of the
-  repository is `409 tag_conflict`.
+  repository is `409 tag_conflict`. A referrer cannot be the target (`400 invalid_request`).
 - **Authorisation.** The credential's `publish` grants must cover the new target (checked before
   anything else, so `403` does not tell whether the version exists) and, when the tag exists, the version it points at now; a publish login token (2.6) must have both in its
   `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`.
@@ -3120,7 +3137,8 @@ Response `200`:
 }
 ```
 
-Errors: `400 invalid_request` (a reserved or malformed tag, a malformed `digest`),
+Errors: `400 invalid_request` (a reserved or malformed tag, a malformed `digest`, a `version` that
+is a referrer),
 `403 forbidden`, `404 not_found` (the repository or the version does not exist),
 `409 tag_conflict` (the name is a version of the repository, or `digest` is not the root digest
 of `version`), `426 client_too_old` (section 3), `429 rate_limited` (wait for `Retry-After` and
@@ -3191,22 +3209,22 @@ clients repeat the call with it, and with the same `dryRun`, until it is `null`.
 
 ### 6.34 `POST /api/v1/packages/oci/<name>/prune`
 
-**Not implemented yet** (section 14): the path answers `404 not_found`.
-
-`oci` only. Role `delete`, with a `delete` grant for the repository that covers the versions
-to prune (their names are opaque, 5.1.5, so in practice a grant with `versions: *`), or
-`admin`; `403 forbidden` otherwise. Deletes, as 6.9 does, the versions of the repository that
-are of kind `untagged`, that no manual tag points at, that were published more than
-`olderThanDays` days ago and that are not referrers of an existing image. Named versions are
-never pruned, and a referrer whose subject still has an owner is never pruned.
+`oci` only. Role `delete`, with a `delete` grant for all versions of the repository
+(`versions: *`: the names of untagged versions are opaque, 5.1.5), or `admin`; `403 forbidden`
+otherwise, and for every login token that is limited to operations (2.6): none of them stands
+for a prune. Deletes, as 6.9 does, the versions of the repository that are of kind `untagged`,
+that no manual tag points at and that were published at least `olderThanDays` days ago. Named
+versions are never pruned. Neither are referrers: they go with the last owner of their subject,
+as in 6.9, so the signatures and SBOMs of every version that stays are kept. A version that gets
+a manual tag while the request runs is kept.
 
 Request (the body is optional):
 
-| Field           | Type    | Required | Description                                                                                                                            |
-| --------------- | ------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `olderThanDays` | integer | no       | the retention period in days, at least 0; default `OCI_UNTAGGED_RETENTION_DAYS` (1.5), and `400 invalid_request` when neither is given |
-| `dryRun`        | boolean | no       | default `false`; `true` reports the versions that would be deleted and deletes nothing                                                 |
-| `cursor`        | string  | no       | continue where the previous response stopped                                                                                           |
+| Field           | Type    | Required | Description                                                                                                                                                 |
+| --------------- | ------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `olderThanDays` | integer | no       | the retention period in days, at least 0; `0` takes every age; default `OCI_UNTAGGED_RETENTION_DAYS` (1.5), and `400 invalid_request` when neither is given |
+| `dryRun`        | boolean | no       | default `false`; `true` reports the versions that would be deleted and deletes nothing                                                                      |
+| `cursor`        | string  | no       | continue where the previous response stopped (opaque, from `cursor`)                                                                                        |
 
 Response `200`:
 
@@ -3223,10 +3241,23 @@ Response `200`:
 }
 ```
 
-`deletedVersions` lists the versions this step deleted (with `dryRun`: would delete). `cursor`
-works as in 6.33. Errors: `400 invalid_request`, `403 forbidden`, `404 not_found`,
-`426 client_too_old`. With `OCI_UNTAGGED_RETENTION_DAYS` set, the hourly cron prunes every
-repository the same way, within a budget.
+`deletedVersions` lists the versions this step deleted (with `dryRun`: would delete) by name,
+without the referrers that go with them. It can be empty although there are more. A step deletes
+at most 20 versions, each with a write of the state document, or names at most 1000 with
+`dryRun`. `cursor` works as in 6.33: repeat the call with it, and with the same other fields,
+until it is `null`. An error after the first delete of a step ends the step with a `200`; if it
+lasts, the next step reports it.
+
+When the state document holds 10,000 candidates for garbage collection (6.33), a prune first lets
+collection catch up; if that is not possible yet, because the objects are within their grace
+period, it answers `429 rate_limited`. Errors: `400 invalid_request` (a field is malformed, or
+there is no period), `403 forbidden`, `404 not_found`, `426 client_too_old`, `429 rate_limited`
+(above, or the repository is being deleted or changed too often), `500 internal_error` (there are
+too many candidates, and a manifest that cannot be read stops collection, 6.33),
+`503 repository_unavailable`.
+
+With `OCI_UNTAGGED_RETENTION_DAYS` set, the hourly cron prunes every repository the same way,
+within a budget, while `oci` is enabled.
 
 ## 7. Client behaviour
 
@@ -3347,6 +3378,7 @@ Every publish follows these steps:
 `sreg oci publish` follows the same steps with these differences:
 
 - In step 3 it uploads only the entries of `uploads`; the files in `present` are not uploaded.
+  The URLs are valid for 12 hours (6.4), so an image need not be uploaded within minutes.
   The `PUT`s run in parallel, with a bounded number at a time. Blobs of a tar source are
   extracted to a working directory first.
 - On `429 rate_limited` from `commit` it waits for `Retry-After` (with backoff on repeated
@@ -4149,14 +4181,13 @@ through both would be two different packages.
 
 ## 14. OCI registry (`/v2/…`)
 
-> **Status: implemented in the Worker, not released.** The Worker's code has the publish (6.4,
-> 6.5), the read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of
-> versions and packages, `reindex` (6.11), `gc` (6.33) and the rules for old clients (section 3).
-> While the module is being completed, `oci` is not in the default of `ECOSYSTEMS` and has to be
-> enabled there. **Not implemented yet:** referrers and cosign artifacts (`init` refuses them
-> with `400 invalid_request`, and 14.7 always answers an empty index), `prune` (6.34, which
-> answers `404`) with `OCI_UNTAGGED_RETENTION_DAYS`, and everything in `sreg` (the `sreg oci`
-> commands, Helm charts included). This note is removed when the module ships.
+> **Status: complete in the Worker, opt-in.** The Worker implements the publish (6.4, 6.5), the
+> read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of versions and
+> packages, `reindex` (6.11), `gc` (6.33), `prune` (6.34) with `OCI_UNTAGGED_RETENTION_DAYS`,
+> referrers with the artifacts of older cosign versions (6.4, 14.7) and the rules for old clients
+> (section 3). `oci` is not in the default of `ECOSYSTEMS` and has to be enabled there. Publishing
+> needs `sreg` 0.7.0, the first release with the `sreg oci` commands. The end-to-end verification
+> with the real clients is pending; this note is removed after it.
 
 The read part of the OCI Distribution API, as used by docker, containerd (Kubernetes), podman,
 Helm, ORAS and cosign, for Docker and OCI images, Helm OCI charts, other OCI artifacts and
@@ -4269,7 +4300,8 @@ bytes with
 - `Docker-Content-Digest`: `sha256:<hex>` of the bytes.
 
 A version or tag resolves to the root manifest of the version. A digest names any manifest of
-the repository: a root manifest, a platform manifest of an index, or a referrer. `HEAD` answers
+the repository: a root manifest, a platform manifest of an index, or a referrer. A referrer has no
+other reference, except a legacy cosign artifact, which its cosign name finds, too (14.7). `HEAD` answers
 the same status and headers without a body. Errors: `404` (`MANIFEST_UNKNOWN`).
 
 ### 14.5 `GET /v2/<name>/blobs/<digest>`
@@ -4327,11 +4359,17 @@ digest is unknown or has no referrer the credential may read (`"manifests": []`)
   then carries the header `OCI-Filters-Applied: artifactType`.
 - **Access.** The owners of a subject are the versions of the repository that contain the
   digest, as their root or as a platform manifest. A referrer is listed (and its manifest and
-  blobs are readable) when the credential may read at least one owner. It is hidden while all
-  owners are yanked.
+  blobs are readable) when the credential may read at least one owner; a grant for the
+  referrer's own version name does not count. It is hidden while all owners that the credential
+  may read are yanked, or while it is yanked itself: it is then not listed here and `404` by its
+  cosign name, but still readable by digest (14.1).
+- A platform manifest with a `subject` inside an index (an attestation of Buildx) is a part of its
+  image and not listed.
+- The oldest referrer comes first. An artifact that is stored twice, under a cosign name and as a
+  referrer with a `subject`, is listed once. The list is not paginated.
 - Legacy cosign artifacts (stored under `sha256-<hex>.sig`, `.att`, `.sbom`, 6.4) are
   referrers of the digest their name encodes: they are listed here and also resolve by their
-  cosign name through 14.4, with the same access rule.
+  cosign name through 14.4, with the same access rule. They are not in `tags/list`.
 - At most 16 referrers exist per subject (6.4).
 
 ### 14.8 `GET /v2/_catalog`
