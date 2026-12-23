@@ -698,7 +698,7 @@ pub struct OciPruneArgs {
     /// Repository
     pub repo: String,
 
-    /// Delete only versions published at least this many days ago; 0 takes every age
+    /// Delete only versions published, and without a manual tag, for at least this many days; 0 takes every age
     /// (default: the retention period of the registry, OCI_UNTAGGED_RETENTION_DAYS; without
     /// one, this option is needed)
     #[arg(long, value_name = "N")]

@@ -515,8 +515,8 @@ the cost of PBKDF2 and the one-time code itself. Operators should add a rate lim
   - a write that replaces a list from which entries were left out answers
     `426 client_too_old` as well, and changes nothing: an update of a credential or of the
     public-access rules (`/api/v2`, 6.12 to 6.16, 6.24 to 6.30) whose stored grants include an
-    `oci` grant. Such a client never saw those grants, so writing its list back would delete
-    them silently. Credentials and rules without `oci` grants are written as before.
+    `oci` grant, and the removal of all public grants (6.25.1). Such a client never saw those grants, so writing its list back would delete
+    them silently. A credential or a public repository can be deleted by its name. Credentials and rules without `oci` grants are written as before.
 
   `X-Min-Client-Version` and `minClientVersion` (6.2) keep reporting the general minimum. A
   request without `X-Client-Version` (a browser, the panel, a script) is never filtered. The
@@ -1530,6 +1530,16 @@ Rules per ecosystem:
   - every declared file must be reachable from the root, and every descriptor of the graph
     (configs, layers, the manifests of an index) must be declared in `files` with the same
     size and digest; a descriptor that occurs more than once is counted once;
+  - an index may name one manifest for several platforms, but not twice for the same platform
+    (two entries without a `platform` count as the same);
+  - every `mediaType` and `artifactType` follows the grammar of RFC 6838, 4.2 (`type/subtype`
+    without parameters, at most 127 characters each); an empty `artifactType` counts as none;
+  - `architecture`, `os`, `os.version` and `variant` of a `platform` are at most 255 characters
+    each, and `os.features` and `features` at most 64 strings of that length; other fields of it
+    are not kept in the metadata;
+  - the `annotations` of one manifest or descriptor are at most 256 KiB, and the metadata the
+    Worker keeps of a version (the annotations, types and platforms of its manifests, with an
+    entry's annotations merged over those of its manifest) at most 1 MiB, both as JSON in UTF-8;
   - the `subject` of a manifest is not a declared file;
   - every file with the role `manifest` has exactly one entry in `manifest.manifests`, and
     the reverse.
@@ -1560,7 +1570,8 @@ Rules per ecosystem:
   through the owners of its subject, the versions of the repository that contain the subject
   digest: at least one owner must be covered by the credential's `publish` grants and, for a
   login token, by its `scopes`; otherwise, and when the subject has no owner at all,
-  `403 forbidden`. The referrer's own version name needs no grant and no scope: the approval for
+  `403 forbidden`. A credential that may publish no version of the repository at all gets that
+  answer before the repository is looked at. The referrer's own version name needs no grant and no scope: the approval for
   an image covers its referrers. When an owner is a referrer itself, its own owners count. A
   subject with 16 referrers already (both kinds together) is `409 referrer_limit`. A referrer
   cannot have manual tags: `manifest.tags` that is not empty is `400 invalid_request`.
@@ -1874,6 +1885,8 @@ For **oci** the response to the example above is:
   caller's `publish` scope** (its `publish` grants and, for a login token, its `scopes`)
   already references. A blob the repository holds only in versions outside that scope is not
   `present`: the caller uploads it, and the upload is its proof of holding the content.
+  Neither is a blob whose object is damaged or has no SHA-256 stored in R2 (after a restore that
+  dropped the checksums): uploaded once more it has one.
 - `uploads` lists every other file. Each `putUrl` points at an object key of this upload alone
   (`oci/blobs/<repo>/sha256/<hex>/<uploadId>`), not at staging: R2 stores and enforces the
   SHA-256 of the presigned `PUT`, so the object is final once uploaded and `commit` copies
@@ -2054,7 +2067,8 @@ against garbage collection through the state document of the repository (spec, "
 1. The Worker reads the state document and picks the object of every file: an existing object
    for a file that was `present` (still referenced by a version inside the caller's `publish`
    scope and not marked for removal), or the caller's own upload, checked with `head()` (size
-   and SHA-256; an object for which R2 has no stored SHA-256 is hashed by the Worker). It
+   and SHA-256; an object for which R2 has no stored SHA-256 is hashed by the Worker, but only
+   when there is no other for the file). It
    checks immutability, the tags, the owners of a referrer's subject and the referrer limit
    again.
 2. It writes the version manifest and its index entries under keys of this commit attempt.
@@ -2317,8 +2331,9 @@ Role `delete` (with a `delete` grant for the package that covers all versions, `
 indexes and its entry in `_meta/packages.json`. When another package's manifests share the
 storage keys (1.3), only this package's versions are deleted and the shared index files go to
 another package under the keys. Confirmation (typing the name) is the client's responsibility.
-For `oci` the Worker first reads the manifest of every version (one that cannot be read and
-validated stops the delete with `500 internal_error`, and nothing is removed: delete that version
+For `oci` the Worker first checks the manifests of the versions: it reads up to 300 completely
+and looks whether the others exist (one that is missing, or cannot be read and validated, stops
+the delete with `500 internal_error`, and nothing is removed: delete that version
 first, 6.9), then marks the state document as being deleted. From that write on nothing of the
 repository is served and `init` and every change answer `429 rate_limited`. Then the index, the
 blobs and the manifests are removed, and last the state document is reset to an empty one; it is
@@ -2375,6 +2390,8 @@ available again. **All yanks and manual tags are lost**, and a publish or delete
 interrupted may turn out as completed or undone. The responses have two more fields,
 `"recovered": true` and a `message` that says so, and `damaged` lists the versions that could not
 be adopted. Nothing is deleted; 6.33 finds what was not adopted.
+For 6.34 and retention the age of every version counts from the recovery, which leaves time to
+set the tags again.
 
 Additional errors of `oci`: `400 invalid_request` (a `cursor` that is malformed or cannot be
 continued any more: start again without one), `429 rate_limited`.
@@ -3018,7 +3035,8 @@ every `/public/…` path of this host answers `404`. The public repositories (6.
 affected. It is idempotent: when the default registry is off already it answers the same.
 Response `200`: the resulting `PublicAccess` (`grants: []`, `dependencies: []`, and
 `migrationIssues`: the `narrowed` issues drop with their grants, the `unsupported` ones stay,
-5.4).
+5.4). Errors: `426 client_too_old`, and nothing is removed, for a client that was not shown all of
+the grants (section 3).
 
 ### 6.25.2 `PATCH /api/v2/public-access`
 
@@ -3120,8 +3138,10 @@ only when the stored root digest equals the local one.
   `.sig`, `.att`, `.sbom`) are `400 invalid_request`. A name that is a version of the
   repository is `409 tag_conflict`. A referrer cannot be the target (`400 invalid_request`).
 - **Authorisation.** The credential's `publish` grants must cover the new target (checked before
-  anything else, so `403` does not tell whether the version exists) and, when the tag exists, the version it points at now; a publish login token (2.6) must have both in its
-  `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`.
+  the repository is looked at, so `403` does not tell whether it or the version exists) and, when
+  the tag exists, the version it points at now; a publish login token (2.6) must have both in its
+  `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`; the message does
+  not name the version the tag points at.
 - The assignment is stored in the state document of the repository with a conditional write,
   so concurrent changes of one tag give one result.
 
@@ -3151,15 +3171,20 @@ repeat), `503 repository_unavailable`. A yanked version can be the target; the t
 tag points at. No body. Removes the assignment for good: the tag does not fall back to a
 version it pointed at earlier.
 
+A credential whose `publish` grants (or a login token whose `scopes`) cover no version of the
+repository at all gets `403 forbidden` whatever the state of the repository is. For any other one,
+a tag that points at a version it may not publish is answered exactly like a tag that does not
+exist, with `404 not_found`.
+
 Response `200`:
 
 ```json
 { "eco": "oci", "name": "acme/api", "tag": "stable", "deleted": true }
 ```
 
-Errors: `403 forbidden`, `404 not_found` (the repository or the tag does not exist; an
-automatic tag cannot be removed and is `404` here), `426 client_too_old`, `429 rate_limited`,
-`503 repository_unavailable`.
+Errors: `403 forbidden` (above), `404 not_found` (the repository does not exist, or it has no
+such tag that the credential may remove; an automatic tag cannot be removed and is `404` here),
+`426 client_too_old`, `429 rate_limited`, `503 repository_unavailable`.
 
 ### 6.33 `POST /api/v1/packages/oci/<name>/gc`
 
@@ -3202,7 +3227,11 @@ Response `200`:
 `scanned` is the number of manifests, blobs and index entries this step looked at, `candidates`
 the unreferenced objects it recorded and that were not recorded before (with `dryRun`: would
 record), and `deleted` the objects it deleted, index entries without a manifest included (with
-`dryRun`: the unreferenced ones a run could delete now). `cursor` is a string while the scan is not finished and `null` when it is;
+`dryRun`: those a run would delete now). Objects that are already marked for deletion count in the
+last step, also when an earlier delete has removed them. One thing a dry run cannot tell: referrers
+that are waiting for the decision whether they still have an owner, after an interrupted delete or
+a recovery, are not in its numbers. `cursor` is a string while the scan is not finished and `null`
+when it is;
 clients repeat the call with it, and with the same `dryRun`, until it is `null`. Errors:
 `400 invalid_request` (`dryRun` or `cursor` malformed), `404 not_found`, `426 client_too_old`,
 `429 rate_limited`, `500 internal_error` (above), `503 repository_unavailable`.
@@ -3213,7 +3242,10 @@ clients repeat the call with it, and with the same `dryRun`, until it is `null`.
 (`versions: *`: the names of untagged versions are opaque, 5.1.5), or `admin`; `403 forbidden`
 otherwise, and for every login token that is limited to operations (2.6): none of them stands
 for a prune. Deletes, as 6.9 does, the versions of the repository that are of kind `untagged`,
-that no manual tag points at and that were published at least `olderThanDays` days ago. Named
+that no manual tag points at and that are at least `olderThanDays` days old. The age counts from
+the later of the publication and the moment the last manual tag left the version (moved by 6.5
+or 6.31, removed by 6.32); after the recovery of a lost state document (6.11) it counts from
+that recovery for every version, since it is not known which had a tag. Named
 versions are never pruned. Neither are referrers: they go with the last owner of their subject,
 as in 6.9, so the signatures and SBOMs of every version that stays are kept. A version that gets
 a manual tag while the request runs is kept.
@@ -3279,16 +3311,16 @@ and the same name is used on every publish command for consistency. It sends `Au
 result and uploads it itself. Flags that `sreg` sets are reserved; everything after `--` is
 passed verbatim to the packing tool (`sreg cargo publish --version 1.2.0 -- --features ssl --locked`).
 
-| Command                                                                                                               | Packing command                                                                                                       | Flags set by `sreg`                                                                 | Passed after `--` (examples)                    |
-| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `sreg composer publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                            | `git archive --format=zip HEAD:<path>` (fallback: a zip of the directory without `vendor/`, `.git/`)                  | –                                                                                   | –                                               |
-| `sreg npm publish [--version <v> \| --tag-prefix <p>] [--tag <t>] [--workspace <w>] [-- …]`                           | `npm pack`                                                                                                            | `--json`, `--pack-destination <tmp>`, `-w <pkg>` from `--workspace`                 | `--ignore-scripts`                              |
-| `sreg cargo publish [--version <v> \| --tag-prefix <p>] [--package <crate>] [-- …]`                                   | `cargo package`                                                                                                       | `--no-verify`, `--allow-dirty`, `-p <crate>` from `--package`, `--target-dir <tmp>` | `--features`, `--locked`, `--manifest-path`     |
-| `sreg nuget publish [--version <v> \| --tag-prefix <p>] [--project <csproj>] [--no-symbols] [-- …]`                   | `dotnet pack <project>`                                                                                               | `-o <tmp>`, `-p:PackageVersion=<v>` from `--version`                                | `-c Release`, `--no-build`, `--include-symbols` |
-| `sreg swift publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                               | `swift package archive-source -o <tmp>` and `swift package dump-package`                                              | `-o <tmp>`                                                                          | –                                               |
-| `sreg maven publish [--version <v> \| --tag-prefix <p>] --from-dir <dir> [--coords <group:artifact>]`                 | none – the artifacts come from a local file repository                                                                | –                                                                                   | –                                               |
-| `sreg generic publish <name> <version> <file>... [--label k=v]... [--meta k=v]... \| --spec files.json [--no-append]` | none – the files are ready                                                                                            | –                                                                                   | –                                               |
-| `sreg oci publish <source> <repo>[:<tag>] [--version <v>] [--tag <t>]... [--image <ref>]`                             | none – an OCI layout (directory or tar), an image in another registry (`--from-registry`) or a Helm chart (`--chart`) | –                                                                                   | –                                               |
+| Command                                                                                                                                        | Packing command                                                                                                       | Flags set by `sreg`                                                                 | Passed after `--` (examples)                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `sreg composer publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                                                     | `git archive --format=zip HEAD:<path>` (fallback: a zip of the directory without `vendor/`, `.git/`)                  | –                                                                                   | –                                               |
+| `sreg npm publish [--version <v> \| --tag-prefix <p>] [--tag <t>] [--workspace <w>] [-- …]`                                                    | `npm pack`                                                                                                            | `--json`, `--pack-destination <tmp>`, `-w <pkg>` from `--workspace`                 | `--ignore-scripts`                              |
+| `sreg cargo publish [--version <v> \| --tag-prefix <p>] [--package <crate>] [-- …]`                                                            | `cargo package`                                                                                                       | `--no-verify`, `--allow-dirty`, `-p <crate>` from `--package`, `--target-dir <tmp>` | `--features`, `--locked`, `--manifest-path`     |
+| `sreg nuget publish [--version <v> \| --tag-prefix <p>] [--project <csproj>] [--no-symbols] [-- …]`                                            | `dotnet pack <project>`                                                                                               | `-o <tmp>`, `-p:PackageVersion=<v>` from `--version`                                | `-c Release`, `--no-build`, `--include-symbols` |
+| `sreg swift publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                                                        | `swift package archive-source -o <tmp>` and `swift package dump-package`                                              | `-o <tmp>`                                                                          | –                                               |
+| `sreg maven publish [--version <v> \| --tag-prefix <p>] --from-dir <dir> [--coords <group:artifact>]`                                          | none – the artifacts come from a local file repository                                                                | –                                                                                   | –                                               |
+| `sreg generic publish <name> <version> <file>... [--label k=v]... [--meta k=v]... \| --spec files.json [--no-append]`                          | none – the files are ready                                                                                            | –                                                                                   | –                                               |
+| `sreg oci publish (<layout> \| --from-registry <ref> \| --chart <tgz\|dir>) <repo>[:<tag>] [--version <v>] [--tag <t>]... [--image <ref>] […]` | none – an OCI layout (directory or tar), an image in another registry (`--from-registry`) or a Helm chart (`--chart`) | –                                                                                   | –                                               |
 
 What each command sends to `init` (6.4):
 
@@ -3323,7 +3355,11 @@ What each command sends to `init` (6.4):
   version; the name of an automatic tag (`latest`, `1`, `1.4`) is refused with a hint to pass
   `--version`; any other name is a manual tag on an untagged version. `--tag <t>` (repeatable)
   sets manual tags. `sreg oci tag` and `sreg oci untag` call 6.31 and 6.32, `sreg oci prune`
-  6.34 and `sreg oci gc` 6.33, the last two with `--dry-run`.
+  6.34 and `sreg oci gc` 6.33, the last two with `--dry-run`. The other flags are
+  `--platform <os/arch[/variant]>` (one platform of the source), `--from-username <u>`,
+  `--from-password-stdin` and `--from-plain-http` (access to the source registry),
+  `--no-referrers`, `--replace-signatures` (deletes a legacy cosign artifact that differs, 6.9,
+  before it publishes the new one) and `--parallel <n>`.
 
 Monorepos – every publish command points at one package within the repository and works from
 any working directory:
@@ -3352,7 +3388,9 @@ Common flags of every publish command:
 - `--skip-existing`: treat `409 version_exists` and `409 file_exists` from `init` or `commit`
   as success: exit code `0` and a message instead of an error; with `--json` the output is
   `{ "skipped": true, "eco": "…", "name": "…", "version": "…" }`. This makes re-running a
-  workflow idempotent.
+  workflow idempotent. For `oci` the object also has `localDigest`, the root digest of the local
+  image, and, when the token may see the published version, `storedDigest`, that of the published
+  one, and `digestMismatch`, whether the two differ; a difference is warned about as well.
 - `--oidc` and `--oidc-project <p>` (7.1), `--json`.
 
 ### 7.3 Publishing sequence
@@ -3381,6 +3419,10 @@ Every publish follows these steps:
   The URLs are valid for 12 hours (6.4), so an image need not be uploaded within minutes.
   The `PUT`s run in parallel, with a bounded number at a time. Blobs of a tar source are
   extracted to a working directory first.
+- An image can take longer than a token lives. When the registry answers `401` to a token that it
+  has accepted before in this publish, `sreg` gets a new one – with `--oidc` another JWT, with
+  `--login` another approval – and repeats the request. The upload is not started again: it
+  commits the same `uploadId` (6.5). A static token is not renewed.
 - On `429 rate_limited` from `commit` it waits for `Retry-After` (with backoff on repeated
   answers) and repeats the same `commit`.
 - On `409 upload_stale` from `commit` it backs off and starts again from `init`; the files it
