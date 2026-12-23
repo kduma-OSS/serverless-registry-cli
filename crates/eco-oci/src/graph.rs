@@ -64,6 +64,8 @@ pub struct Descriptor {
     pub media_type: String,
     /// Size of the content in bytes.
     pub size: u64,
+    /// `<os>/<architecture>[/<variant>]`, if the entry of an index says so.
+    pub platform: Option<String>,
     /// Annotations of the reference.
     pub annotations: BTreeMap<String, String>,
 }
@@ -100,23 +102,24 @@ impl Descriptor {
                  registry serves only images it holds completely"
             )));
         }
-        if let Some(platform) = defined(object, "platform") {
-            let named = |key| platform.get(key).is_some_and(Value::is_string);
-            if !named("os") || !named("architecture") {
-                return Err(invalid(format!(
+        let platform = match defined(object, "platform") {
+            None => None,
+            Some(platform) => Some(platform_name(platform).ok_or_else(|| {
+                invalid(format!(
                     "{at} ({digest}) has a `platform` without `os` or `architecture`"
-                )));
-            }
-        }
+                ))
+            })?),
+        };
         Ok(Descriptor {
             digest: digest.to_owned(),
             media_type: media_type.to_owned(),
             size,
+            platform,
             annotations: parse_annotations(object, at)?,
         })
     }
 
-    fn parse_list(value: Option<&Value>, at: &str) -> Result<Vec<Self>, Error> {
+    pub(crate) fn parse_list(value: Option<&Value>, at: &str) -> Result<Vec<Self>, Error> {
         value
             .and_then(Value::as_array)
             .ok_or_else(|| invalid(format!("{at} is not a list")))?
@@ -125,6 +128,17 @@ impl Descriptor {
             .map(|(i, item)| Descriptor::parse(item, &format!("{at}[{i}]")))
             .collect()
     }
+}
+
+/// `<os>/<architecture>[/<variant>]` of a `platform` or an image configuration.
+pub(crate) fn platform_name(value: &Value) -> Option<String> {
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let mut name = format!("{}/{}", text("os")?, text("architecture")?);
+    if let Some(variant) = text("variant").filter(|variant| !variant.is_empty()) {
+        name.push('/');
+        name.push_str(variant);
+    }
+    Some(name)
 }
 
 /// The value of a field that is neither absent nor `null`.
@@ -379,6 +393,11 @@ impl Graph {
             role,
         });
         Ok(())
+    }
+
+    /// The configuration of an image of one platform.
+    pub(crate) fn config(&self) -> Option<&Descriptor> {
+        self.root().config.as_ref()
     }
 
     /// The root manifest.

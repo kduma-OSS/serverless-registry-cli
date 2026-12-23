@@ -1771,10 +1771,17 @@ version = "0.6.1"
 dependencies = [
  "base64 0.23.1",
  "flate2",
+ "hex",
+ "reqwest",
  "serde_json",
+ "sha2",
  "sreg-core",
  "tar",
  "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

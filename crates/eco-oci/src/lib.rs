@@ -4,6 +4,7 @@
 //! describes it as a version: every blob of its manifest graph is a file, and the exact
 //! bytes of its manifests travel in the version's `manifest`. Nothing is recompressed or
 //! serialised again, so the digests of the source are the digests in the registry.
+//! [`remote`] copies an image from another registry into such a layout.
 
 #![deny(unsafe_code)]
 
@@ -11,6 +12,7 @@ pub mod graph;
 pub mod layout;
 pub mod name;
 pub mod referrer;
+pub mod remote;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::json;

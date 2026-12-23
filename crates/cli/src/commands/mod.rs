@@ -12,6 +12,8 @@ mod nuget_config;
 mod oci;
 #[cfg(feature = "oci")]
 mod oci_publish;
+#[cfg(feature = "oci")]
+mod oci_source;
 #[cfg(any(
     feature = "composer",
     feature = "npm",

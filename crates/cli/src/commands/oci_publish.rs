@@ -12,6 +12,7 @@ use sreg_eco_oci::{root_digest, OciImage, OciPackager, Referrer};
 
 use crate::cli::{GlobalArgs, OciPublishArgs};
 use crate::commands::oci::{readable_repository, tag_holders};
+use crate::commands::oci_source;
 use crate::commands::publish::{client, publish as publish_package, scope_of, Report};
 use crate::output::Output;
 
@@ -22,17 +23,18 @@ pub async fn publish(
 ) -> anyhow::Result<()> {
     let reference = Reference::parse(&args.target)?;
     let target = Target::resolve(&reference, args.version.as_deref(), &args.tags)?;
+    let source = oci_source::open(out, args, &target).await?;
     let options = PackageOptions {
-        path: args.source.clone(),
+        path: source.layout.clone(),
         version: target.version.clone(),
         ..PackageOptions::default()
     };
     let image = OciPackager::new(&target.repository)
         .tags(target.tags.clone())
-        .image(args.image.clone())
+        .image(source.image.clone())
         .referrers(!args.no_referrers)
         .package_image(&options)
-        .with_context(|| format!("failed to read the image in {}", args.source.display()))?;
+        .with_context(|| format!("failed to read the image in {}", source.name))?;
     Publisher { global, out, args }.run(&target, image).await
 }
 

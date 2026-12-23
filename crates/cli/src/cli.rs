@@ -474,7 +474,7 @@ pub struct MavenPublishArgs {
 #[cfg(feature = "oci")]
 #[derive(Subcommand)]
 pub enum OciCommand {
-    /// Publish an image from an OCI layout, byte for byte
+    /// Publish an image from an OCI layout or another registry, byte for byte
     Publish(OciPublishArgs),
 
     /// Point a manual tag at a published version
@@ -487,17 +487,19 @@ pub enum OciCommand {
     Gc(OciGcArgs),
 }
 
-/// Publishes an image, or another OCI artifact, from an OCI layout without recompressing
-/// anything: its digests stay the same. Layers the repository already has are not uploaded
-/// again. Artifacts in the layout that are attached to the image are published after it, each
+/// Publishes an image, or another OCI artifact, from an OCI layout or another registry
+/// (--from-registry) without recompressing anything: its digests stay the same. Layers the repository already has are not uploaded
+/// again. Artifacts in the source that are attached to the image are published after it, each
 /// as a version of its own. An artifact attached to a published image can also be published
 /// alone, to the repository without a tag.
 #[cfg(feature = "oci")]
 #[derive(Args)]
+#[command(allow_missing_positional = true)]
 pub struct OciPublishArgs {
     /// OCI layout: a directory, or a tar such as the output of `docker buildx build
     /// --output type=oci,dest=image.tar .` or `skopeo copy … oci-archive:image.tar`
-    pub source: PathBuf,
+    #[arg(required_unless_present = "from_registry")]
+    pub source: Option<PathBuf>,
 
     /// Repository, optionally with a tag. A tag like 1.4.2 or v1.4.2-rc.1 is the version;
     /// any other name (stable) is a manual tag. The registry computes latest, 1 and 1.4
@@ -519,6 +521,9 @@ pub struct OciPublishArgs {
     #[arg(long, value_name = "REF")]
     pub image: Option<String>,
 
+    #[command(flatten)]
+    pub from: OciFromArgs,
+
     /// Publish the image alone, without the signatures, SBOMs and other artifacts attached
     /// to it
     #[arg(long)]
@@ -530,7 +535,7 @@ pub struct OciPublishArgs {
     #[arg(long, conflicts_with_all = ["no_referrers", "login"])]
     pub replace_signatures: bool,
 
-    /// Files uploaded at the same time
+    /// Files uploaded (with --from-registry: also downloaded) at the same time
     #[arg(
         long,
         value_name = "N",
@@ -552,6 +557,50 @@ pub struct OciPublishArgs {
 
     #[command(flatten)]
     pub oidc: OidcArgs,
+}
+
+// clap does not enforce `requires` on an argument that conflicts with a given one, so what
+// goes only with --from-registry conflicts with SOURCE itself.
+/// Copying an image from another registry.
+#[cfg(feature = "oci")]
+#[derive(Args)]
+pub struct OciFromArgs {
+    /// Copy this image from another registry instead of reading a layout: a reference like
+    /// alpine:3.22, ghcr.io/acme/api:1.4.2 or <repository>@sha256:<hex>. Every platform is
+    /// copied, and what is attached to the image, too
+    #[arg(long, value_name = "REF", conflicts_with_all = ["source", "image"])]
+    pub from_registry: Option<String>,
+
+    /// Copy only this platform of a multi-platform image, e.g. linux/arm64; its digest is
+    /// then the one of the platform manifest
+    #[arg(
+        long,
+        value_name = "OS/ARCH[/VARIANT]",
+        requires = "from_registry",
+        conflicts_with = "source"
+    )]
+    pub platform: Option<String>,
+
+    /// User name at the other registry [env: SREG_FROM_USERNAME, with the password in
+    /// SREG_FROM_PASSWORD]. Without one, a login saved by `docker login` in the Docker
+    /// configuration file is used; credential helpers (credsStore, credHelpers) are not
+    /// supported
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "from_registry",
+        conflicts_with = "source"
+    )]
+    pub from_username: Option<String>,
+
+    /// Read the password or access token for the other registry from standard input
+    #[arg(long, requires = "from_registry", conflicts_with = "source")]
+    pub from_password_stdin: bool,
+
+    /// Use http instead of https for the other registry; a registry on localhost always uses
+    /// http
+    #[arg(long, requires = "from_registry", conflicts_with = "source")]
+    pub from_plain_http: bool,
 }
 
 #[cfg(feature = "oci")]

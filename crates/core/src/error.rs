@@ -21,6 +21,15 @@ pub enum Error {
         message: String,
     },
 
+    /// Another registry, from which an image is copied, failed or refused a request.
+    #[error("{registry}: {message}")]
+    SourceRegistry {
+        /// Host of the registry.
+        registry: String,
+        /// What went wrong, without secrets.
+        message: String,
+    },
+
     /// Local filesystem or process I/O failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
