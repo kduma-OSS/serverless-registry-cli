@@ -82,7 +82,7 @@ In GitHub Actions, use the [publish action](#github-action), which does all of t
 | `sreg yank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Yanks a version: it is no longer offered for new installs, the files stay downloadable (`POST /api/v1/packages/<eco>/<name>/<version>/yank`). `<eco>` is `composer`, `npm`, `cargo`, `nuget`, `generic`, `swift`, `maven` or `oci`. |
 | `sreg unyank <eco> <name> <version> [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `yank` role whose grants cover the version. Undoes a yank: the version is offered for new installs again (`POST /api/v1/packages/<eco>/<name>/<version>/unyank`); unyanking a version that is not yanked changes nothing. Needs a registry that supports it; an older one answers `404`, and `sreg` suggests checking `sreg version --registry <url>`. |
 | `sreg delete <eco> <name> <version> \| --all [--yes] [--oidc [--oidc-project <p>] \| --login]` | Admin, or a credential with the `delete` role whose grants cover the version (a whole package needs a grant for all versions, i.e. exactly `*`; a constraint such as `1.*` is not enough). Deletes a version and its files (it can be published again), or with `--all` the whole package with every version. Asks for confirmation (typing the package name for `--all`); without a terminal `--yes` is required. |
-| `sreg auth <composer\|npm\|cargo\|nuget\|swift\|maven> [--oidc [--project <p>]] [--write <file>] [--registry-name <n>]` | Writes credentials to `auth.json`, `.npmrc`, `credentials.toml`, `nuget.config`, `.netrc` or `settings.xml`, or prints them for the environment (e.g. as `COMPOSER_AUTH`, a `dotnet nuget add source` or `swift package-registry login` command, or Maven `settings.xml` and Gradle snippets). With `--oidc`, inside a GitHub Actions job with `id-token: write`, it fetches a JWT for the registry and builds a `<project>:gh.<jwt>` token (`_:gh.<jwt>` without `--project`: the registry then finds the project from the repository the token was issued to); without it, it uses `REGISTRY_TOKEN`. See [`docs/cli-auth.md`](docs/cli-auth.md). |
+| `sreg auth <composer\|npm\|cargo\|nuget\|swift\|maven\|oci> [--oidc [--project <p>]] [--write <file>] [--registry-name <n>]` | Writes credentials to `auth.json`, `.npmrc`, `credentials.toml`, `nuget.config`, `.netrc` or `settings.xml`, or prints them for the environment (e.g. as `COMPOSER_AUTH`, a `dotnet nuget add source` or `swift package-registry login` command, or Maven `settings.xml` and Gradle snippets). `oci` always prints: a `docker login` command, or with `--json` its `host`, `username` and `password`. With `--oidc`, inside a GitHub Actions job with `id-token: write`, it fetches a JWT for the registry and builds a `<project>:gh.<jwt>` token (`_:gh.<jwt>` without `--project`: the registry then finds the project from the repository the token was issued to); without it, it uses `REGISTRY_TOKEN`. See [`docs/cli-auth.md`](docs/cli-auth.md). |
 | `sreg login [--publish <eco>:<package>@<version>]... \| [--yank <eco>:<package>@<version>]... \| [--unyank <eco>:<package>@<version>]... \| [--delete <eco>:<package>@<version>]... [--delete-package <eco>:<package>]...` | Signs in through the browser and prints `export REGISTRY_TOKEN='…'` for a short-lived token, for several commands in a row (`eval "$(sreg login)"`). Without options the token is for downloading (one hour, or longer when you tick "extended validity" on the page); with `--publish`, a publish token for exactly the listed versions (15 minutes), approved only when the credential's grants allow every one; with `--yank`, `--unyank`, `--delete` and `--delete-package`, an admin token (15 minutes) that may only yank, unyank or delete exactly what the page showed. The options of different purposes cannot be combined. The login is a password with an optional one-time code (a `login` secret of the credential); see [Signing in through the browser](#signing-in-through-the-browser). |
 | `sreg version` | Prints the version of `sreg` and, with `--registry`, the registry's version and the minimum client version it accepts. |
 
@@ -578,7 +578,16 @@ sreg oci prune acme/api --older-than-days 30 --dry-run
 sreg oci prune acme/api --older-than-days 30
 ```
 
-Clients sign in with `docker login`; `sreg auth` has no `oci` value.
+Clients sign in with `docker login`, which `sreg auth oci` prints with the token filled in (from
+`REGISTRY_TOKEN`, the registry URL, `--oidc` or `--login`). `podman login`, `helm registry login`
+and `oras login` take the same arguments:
+
+```sh
+eval "$(sreg auth oci --login)"
+docker pull packages.example.com/acme/api:1.4.2
+```
+
+These tools know a registry by its host alone, so they cannot use one below a path.
 
 ### Copying from another registry
 

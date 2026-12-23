@@ -299,6 +299,22 @@ async fn auth_login_writes_the_issued_token_instead_of_the_static_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn auth_login_signs_docker_in_with_a_pull_token() {
+    let server = login_server("read").await;
+
+    let args = ["auth", "oci", "--login", "--no-browser", "--json"];
+    let report = stdout_json(&sreg(&server, &args).await.success());
+
+    assert_eq!(report["username"], "reader");
+    assert_eq!(report["password"], ISSUED["reader:".len()..]);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        bodies(&requests, "/api/v1/auth/sessions"),
+        vec![json!({ "purpose": "pull", "eco": "oci" })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn login_conflicts_with_oidc() {
     let server = MockServer::start().await;
 

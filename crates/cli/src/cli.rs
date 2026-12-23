@@ -875,7 +875,8 @@ pub struct DeleteArgs {
 
 #[derive(Args)]
 pub struct AuthArgs {
-    /// Package manager to configure
+    /// Package manager to configure; oci prints how to sign in with Docker, podman, Helm and
+    /// ORAS
     #[arg(value_enum)]
     pub eco: EcosystemArg,
 
@@ -895,7 +896,8 @@ pub struct AuthArgs {
 
     /// Write the credentials to this file (auth.json, .npmrc, credentials.toml,
     /// nuget.config, .netrc or settings.xml) instead of printing them; an existing file
-    /// is updated in place
+    /// is updated in place. Not for oci: container tools write their own file when they
+    /// sign in
     #[arg(long, value_name = "FILE")]
     pub write: Option<PathBuf>,
 
@@ -990,6 +992,7 @@ pub enum EcosystemArg {
     Nuget,
     Swift,
     Maven,
+    Oci,
 }
 
 impl From<EcosystemArg> for Ecosystem {
@@ -1001,13 +1004,14 @@ impl From<EcosystemArg> for Ecosystem {
             EcosystemArg::Nuget => Ecosystem::Nuget,
             EcosystemArg::Swift => Ecosystem::Swift,
             EcosystemArg::Maven => Ecosystem::Maven,
+            EcosystemArg::Oci => Ecosystem::Oci,
         }
     }
 }
 
 /// Ecosystem selector for the administrative commands; unlike [`EcosystemArg`] it includes
-/// generic files and OCI repositories, which have versions to yank and delete but no package
-/// manager that `sreg auth` configures.
+/// generic files, which have versions to yank and delete but no package manager that
+/// `sreg auth` configures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum PackageEcosystemArg {
     Composer,

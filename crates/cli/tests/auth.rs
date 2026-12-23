@@ -332,3 +332,87 @@ async fn merges_the_server_into_maven_settings() {
         )
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prints_the_docker_login_command() {
+    let server = MockServer::start().await;
+    let host = host(&server);
+    let password = &TOKEN["root:".len()..];
+    let command = format!(
+        "printf '%s' '{password}' | docker login '{host}' --username 'root' --password-stdin"
+    );
+
+    sreg(&server, &["auth", "oci"])
+        .await
+        .success()
+        .stdout(format!("{command}\n"))
+        .stderr(predicate::str::contains("podman login"))
+        .stderr(predicate::str::contains(password).not());
+    let assert = sreg(&server, &["auth", "oci", "--json"])
+        .await
+        .success()
+        .stderr(predicate::str::is_empty());
+    assert_eq!(
+        stdout_json(&assert),
+        json!({
+            "eco": "oci", "host": host, "username": "root", "password": password,
+            "command": command
+        })
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn docker_credentials_come_from_the_registry_url_or_oidc() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/oidc"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "value": "eyJ.oidc.sig" })))
+        .mount(&server)
+        .await;
+
+    let url = format!("http://reader:s%40cret@{}", host(&server));
+    let env = [("REGISTRY_URL", url.as_str()), ("REGISTRY_TOKEN", "")];
+    let report = stdout_json(
+        &sreg_with(&server, &["auth", "oci", "--json"], &env)
+            .await
+            .success(),
+    );
+    assert_eq!(report["host"], host(&server));
+    assert_eq!(report["username"], "reader");
+    assert_eq!(report["password"], "s@cret");
+
+    let request_url = format!("{}/oidc?api-version=2.0", server.uri());
+    let env = [
+        ("ACTIONS_ID_TOKEN_REQUEST_URL", request_url.as_str()),
+        ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token"),
+    ];
+    let args = ["auth", "oci", "--oidc", "--json"];
+    let report = stdout_json(&sreg_with(&server, &args, &env).await.success());
+    assert_eq!(report["username"], "_");
+    assert_eq!(report["password"], "gh.eyJ.oidc.sig");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn docker_refuses_a_path_prefix_and_a_file() {
+    let server = MockServer::start().await;
+    let prefixed = format!("{}/registry", server.uri());
+    for (args, expected) in [
+        (
+            &["auth", "oci", "--login", "--registry", &prefixed][..],
+            "by its host alone",
+        ),
+        (
+            &["auth", "oci", "--login", "--write", "config.json"],
+            "--write does not apply to oci",
+        ),
+    ] {
+        sreg(&server, args)
+            .await
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(expected));
+    }
+    // Nobody was asked to approve anything.
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

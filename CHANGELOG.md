@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `<repo>/<chart name>` as `helm push` does, with its provenance file.
   - `sreg oci prune` deletes old untagged versions, with `--older-than-days` and `--dry-run`.
   - `docker save` archives are refused.
+- `sreg auth oci` prints a `docker login` command for the registry (with `--login`, `--oidc` or a
+  token), and with `--json` its `host`, `username` and `password`.
 - `sreg-core`: `Client::set_tag`, `delete_tag`, `gc` and `prune`, `publish_with` with progress
   events and retagging, the `oci` fields of the API models, and the errors
   `Error::ArtifactExists` and `Error::SourceRegistry`.

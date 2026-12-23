@@ -1,9 +1,10 @@
-//! `sreg auth <eco>`: credentials for Composer, npm, cargo, NuGet, Swift and Maven.
+//! `sreg auth <eco>`: credentials for Composer, npm, cargo, NuGet, Swift, Maven and container
+//! tools.
 //!
 //! With `--write <file>` the token is merged into the package manager's credentials
 //! file; without it a line for the environment (for NuGet a `dotnet nuget add source`
 //! command, for Swift a `swift package-registry login` command, for Maven the
-//! `settings.xml` and Gradle snippets) is printed. See `docs/cli-auth.md`.
+//! `settings.xml` and Gradle snippets, for OCI a `docker login` command) is printed. See `docs/cli-auth.md`.
 
 use std::path::Path;
 
@@ -48,6 +49,15 @@ struct SwiftCommand {
 }
 
 #[derive(Serialize)]
+struct DockerCommand {
+    eco: Ecosystem,
+    host: String,
+    username: String,
+    password: String,
+    command: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MavenSnippets {
     eco: Ecosystem,
@@ -69,6 +79,12 @@ pub async fn run(global: &GlobalArgs, out: &Output, args: &AuthArgs) -> anyhow::
     let registry = context::registry(global)?;
     let eco = Ecosystem::from(args.eco);
     let target = Target::new(eco, &registry.base, &args.registry_name)?;
+    if matches!(target, Target::Docker { .. }) && args.write.is_some() {
+        bail!(
+            "--write does not apply to oci: `docker login` and the other tools write their own \
+             file; run the command that `sreg auth oci` prints"
+        );
+    }
     let token = if args.login {
         let purpose = LoginPurpose::Pull { eco: Some(eco) };
         crate::login::acquire(global, &purpose).await?.token
@@ -164,6 +180,34 @@ pub async fn run(global: &GlobalArgs, out: &Output, args: &AuthArgs) -> anyhow::
                     println!("{}", report.gradle);
                 })
             }
+            Target::Docker { host } => {
+                let password = Token::password(&token)?;
+                let arguments = format!(
+                    "{} --username {} --password-stdin",
+                    shell_quote(host),
+                    shell_quote(&login)
+                );
+                let command = format!(
+                    "printf '%s' {} | docker login {arguments}",
+                    shell_quote(password)
+                );
+                let report = DockerCommand {
+                    eco,
+                    host: host.clone(),
+                    username: login,
+                    password: password.to_owned(),
+                    command,
+                };
+                out.emit(&report, || {
+                    println!("{}", report.command);
+                    // On stderr, so that the output can be run with `eval`.
+                    eprintln!(
+                        "note: podman, Helm and ORAS take the same password and arguments: \
+                         `podman login`, `helm registry login` or `oras login` instead of \
+                         `docker login`"
+                    );
+                })
+            }
             _ => {
                 let (name, value) = target.variable(&token)?;
                 let line = target.shell_line(&name, &value);
@@ -189,6 +233,8 @@ enum Target {
     Swift { registry: String, host: String },
     /// `settings.xml` `<server>` with the id `<name>`.
     Maven { id: String },
+    /// The registry as container tools address it, `host[:port]`.
+    Docker { host: String },
 }
 
 impl Target {
@@ -223,7 +269,15 @@ impl Target {
                 )
             }
             Ecosystem::Oci => {
-                bail!("container tools keep their own credentials; use `docker login`")
+                let path = registry.path().trim_end_matches('/');
+                if !path.is_empty() {
+                    bail!(
+                        "container tools address a registry by its host alone, so they cannot \
+                         use one below the path `{path}`; the registry has to be at the root of \
+                         a host"
+                    );
+                }
+                Target::Docker { host }
             }
             Ecosystem::Swift => Target::Swift {
                 registry: format!("{}/swift", sreg_core::token::audience(registry)),
@@ -248,6 +302,7 @@ impl Target {
             Target::Nuget { name, .. } => format!("packageSourceCredentials.{name}"),
             Target::Swift { host, .. } => format!("machine {host}"),
             Target::Maven { id } => format!("servers.server.{id}"),
+            Target::Docker { host } => format!("auths.{host}"),
         }
     }
 
@@ -266,7 +321,10 @@ impl Target {
                 ),
                 token.to_owned(),
             ),
-            Target::Nuget { .. } | Target::Swift { .. } | Target::Maven { .. } => {
+            Target::Nuget { .. }
+            | Target::Swift { .. }
+            | Target::Maven { .. }
+            | Target::Docker { .. } => {
                 bail!("these credentials are not passed through a variable")
             }
         })
@@ -312,6 +370,7 @@ impl Target {
                     password: Token::password(token)?,
                 },
             ),
+            Target::Docker { .. } => bail!("container tools write their own credentials file"),
         }
     }
 }
@@ -555,6 +614,21 @@ mod tests {
         assert!(maven.variable(TOKEN).is_err());
         let url = Url::parse("https://packages.example.com").unwrap();
         assert!(Target::new(Ecosystem::Maven, &url, "my repo").is_err());
+    }
+
+    #[test]
+    fn docker_needs_the_registry_at_the_root_of_a_host() {
+        let docker = |host: &str| Target::Docker { host: host.into() };
+        for (url, host) in [
+            ("https://packages.example.com", "packages.example.com"),
+            ("https://packages.example.com:443/", "packages.example.com"),
+            ("http://localhost:8787/", "localhost:8787"),
+        ] {
+            assert_eq!(target(Ecosystem::Oci, url), docker(host));
+        }
+        let url = Url::parse("https://example.com/registry/").unwrap();
+        let err = Target::new(Ecosystem::Oci, &url, "sreg").unwrap_err();
+        assert!(err.to_string().contains("`/registry`"), "{err}");
     }
 
     #[test]
