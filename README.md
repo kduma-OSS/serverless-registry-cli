@@ -105,6 +105,7 @@ short-lived token:
   publish token for the version being tagged and the versions the tags point at now. `sreg`
   looks those up with `REGISTRY_TOKEN` when it may read the repository; otherwise name them
   with `--current <version>` (and, for `oci tag`, the image with `--digest`).
+  A publish that outlasts its token asks for the same approval again and goes on.
 - `sreg yank <eco> <name> <version> --login`, `sreg unyank <eco> <name> <version> --login`,
   `sreg delete <eco> <name> <version> --login`
   (`--all --login` for a whole package): an admin token for that one operation. The page

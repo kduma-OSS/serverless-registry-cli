@@ -25,6 +25,17 @@ mod oci_source;
     feature = "oci"
 ))]
 mod publish;
+#[cfg(any(
+    feature = "composer",
+    feature = "npm",
+    feature = "cargo",
+    feature = "nuget",
+    feature = "generic",
+    feature = "swift",
+    feature = "maven",
+    feature = "oci"
+))]
+mod renewal;
 mod version;
 mod whoami;
 

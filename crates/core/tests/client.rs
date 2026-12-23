@@ -1,5 +1,7 @@
 //! Tests of the registry API client against a local mock server.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -1264,4 +1266,88 @@ async fn an_operation_that_needs_a_newer_client_keeps_the_message_of_the_registr
         }
     ));
     assert!(err.to_string().contains("0.7.0"), "{err}");
+}
+
+/// Answers `commit` with `201` for `token` and with `401` for any other.
+async fn commits_with(token: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/packages"))
+        .respond_with(ok(json!({ "packages": [] })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v1/publish/commit"))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
+        .respond_with(ok(json!({
+            "eco": "oci", "name": "acme/api", "version": "1.4.2",
+            "url": "https://packages.example.com/v2/acme/api/manifests/sha256:ab", "files": []
+        })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v1/publish/commit"))
+        .respond_with(error(401, "unauthorized", "The token has expired."))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn renewing(
+    client: Client,
+    answer: Result<&'static str, &'static str>,
+) -> (Client, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let client = client.with_renewal(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        async move { answer.map(str::to_owned).map_err(str::to_owned) }
+    });
+    (client, calls)
+}
+
+#[tokio::test]
+async fn an_expired_token_is_renewed_and_the_request_repeated() {
+    let server = commits_with("shop:new").await;
+    let (client, renewals) = renewing(client(&server, Some("shop:old")), Ok("shop:new"));
+    client.packages().await.unwrap();
+
+    client.publish_commit("upload-1").await.unwrap();
+    client.publish_commit("upload-2").await.unwrap();
+
+    assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(client.token().as_deref(), Some("shop:new"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_token_the_registry_never_accepted_is_not_renewed() {
+    let server = commits_with("shop:new").await;
+    let (client, renewals) = renewing(client(&server, Some("shop:old")), Ok("shop:new"));
+
+    let err = client.publish_commit("upload-1").await.unwrap_err();
+
+    assert!(matches!(err, Error::Api { status: 401, .. }), "{err:?}");
+    assert_eq!(renewals.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_renewal_is_tried_once_when_it_does_not_help() {
+    let server = commits_with("shop:new").await;
+    for (answer, refused) in [(Ok("shop:bad"), false), (Err("refused by the user"), true)] {
+        let (client, renewals) = renewing(client(&server, Some("shop:old")), answer);
+        client.packages().await.unwrap();
+
+        let first = client.publish_commit("upload-1").await.unwrap_err();
+        let second = client.publish_commit("upload-1").await.unwrap_err();
+
+        match first {
+            Error::RenewalFailed { message } if refused => {
+                assert_eq!(message, "refused by the user")
+            }
+            Error::Api { status: 401, .. } if !refused => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(second, Error::Api { status: 401, .. }));
+        assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    }
 }

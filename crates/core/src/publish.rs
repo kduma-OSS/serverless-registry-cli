@@ -120,7 +120,8 @@ pub async fn publish(
 /// or `400 upload_incomplete`, and, after a pause and at most [`MAX_STALE_RESTARTS`] times,
 /// on `409 upload_stale`; files are uploaded again after a new `init`. `commit` is retried
 /// on transport errors and `5xx` because it is idempotent, and every request is repeated
-/// on `429`.
+/// on `429`. A token that expires on the way is renewed if the client can
+/// ([`Client::with_renewal`]), and the same upload is committed: nothing is uploaded again.
 ///
 /// An existing version is [`Error::VersionExists`], unless [`PublishOptions::retag`] has
 /// tags: then they are pointed at it, or the error is [`Error::RetagRefused`]. A dry run

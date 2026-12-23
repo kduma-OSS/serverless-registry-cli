@@ -25,6 +25,7 @@ use sreg_core::{PackageOptions, Packager};
 ))]
 use crate::cli::PublishArgs;
 use crate::cli::{GlobalArgs, OidcArgs};
+use crate::commands::renewal;
 use crate::context;
 use crate::output::{table, Output};
 
@@ -174,16 +175,41 @@ pub fn scope_of(package: &Package) -> PublishScope {
 
 /// The client of a publish or tag change; with `--login`, `scopes` are the versions to
 /// approve.
+///
+/// A login or OIDC token may expire before a large upload is committed; the client then gets
+/// another one for the same scope. A static token is used as it is.
 pub async fn client(
     global: &GlobalArgs,
     oidc: &OidcArgs,
     scopes: Vec<PublishScope>,
 ) -> anyhow::Result<Client> {
+    let global = global.clone();
     if oidc.login {
-        context::client_with_login(global, &LoginPurpose::Publish { scopes }).await
-    } else {
-        context::client_with(global, oidc.oidc, oidc.project.as_deref()).await
+        let purpose = LoginPurpose::Publish { scopes };
+        let registry = context::registry(&global)?;
+        let issued = crate::login::acquire(&global, &purpose).await?;
+        let project = issued.project;
+        let client = Client::new(registry.base, Some(issued.token), context::CLIENT_VERSION)?;
+        return Ok(client.with_renewal(move || {
+            let (global, purpose, project) = (global.clone(), purpose.clone(), project.clone());
+            async move {
+                let renewed = renewal::login_token(&global, &purpose, &project).await;
+                renewed.map_err(|err| format!("{err:#}"))
+            }
+        }));
     }
+    let project = oidc.project.clone();
+    let client = context::client_with(&global, oidc.oidc, project.as_deref()).await?;
+    if !oidc.oidc {
+        return Ok(client);
+    }
+    Ok(client.with_renewal(move || {
+        let (global, project) = (global.clone(), project.clone());
+        async move {
+            let renewed = renewal::oidc_token(&global, project.as_deref()).await;
+            renewed.map_err(|err| format!("{err:#}"))
+        }
+    }))
 }
 
 /// Publishes `package` and returns what to report; prints only progress.

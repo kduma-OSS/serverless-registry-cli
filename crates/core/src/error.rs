@@ -65,6 +65,14 @@ pub enum Error {
     #[error("GitHub Actions OIDC: {0}")]
     Oidc(String),
 
+    /// The registry token expired while a command was running, and a new one could not be
+    /// obtained ([`Client::with_renewal`](crate::Client::with_renewal)).
+    #[error("the registry token has expired and could not be renewed: {message}")]
+    RenewalFailed {
+        /// What went wrong, without secrets.
+        message: String,
+    },
+
     /// The registry requires a newer client version.
     #[error("this version of sreg is too old for the registry; {}", too_old_detail(.min, .message.as_deref()))]
     ClientTooOld {

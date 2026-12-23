@@ -17,7 +17,7 @@ pub struct Cli {
 }
 
 /// Options accepted by every command.
-#[derive(Args)]
+#[derive(Args, Clone)]
 #[command(next_help_heading = "Global options")]
 pub struct GlobalArgs {
     /// Base URL of the registry, e.g. https://packages.example.com; it may carry the

@@ -81,7 +81,7 @@ impl Downloader {
         Ok(Downloader {
             http,
             registry: client.registry_url().clone(),
-            token: client.token().map(str::to_owned),
+            token: client.token(),
             client_version: client.client_version().to_owned(),
             retry: client.retry_policy(),
         })

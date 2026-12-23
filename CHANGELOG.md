@@ -31,12 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `sreg oci publish --chart <tgz | directory> <repo>` publishes a Helm chart to
     `<repo>/<chart name>` as `helm push` does, with its provenance file.
   - `sreg oci prune` deletes old untagged versions, with `--older-than-days` and `--dry-run`.
+  - A `--login` or OIDC token that expires during a long upload is replaced: `sreg` asks for
+    the same approval again, or requests a new OIDC token, and commits the files that are
+    already uploaded. This holds for attached artifacts, copies and the other ecosystems, too.
   - `docker save` archives are refused.
 - `sreg auth oci` prints a `docker login` command for the registry (with `--login`, `--oidc` or a
   token), and with `--json` its `host`, `username` and `password`.
 - `sreg-core`: `Client::set_tag`, `delete_tag`, `gc` and `prune`, `publish_with` with progress
-  events and retagging, the `oci` fields of the API models, and the errors
-  `Error::ArtifactExists` and `Error::SourceRegistry`.
+  events and retagging, `Client::with_renewal` for tokens that expire, the `oci` fields of the
+  API models, and the errors `Error::ArtifactExists`, `Error::SourceRegistry` and `Error::RenewalFailed`.
 
 ### Changed
 
@@ -45,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the registry answers `upload_stale`.
 - Publishing, yanking, unyanking and deleting wait and repeat the request when the registry
   answers `429`, honouring `Retry-After`.
+- `Client::token` returns an owned `Option<String>`.
 - `Client::reindex` follows the registry's cursor until the reindex is complete.
 - `sreg` keeps working against a registry that has an ecosystem this version does not know
   (a newer Worker may add one). `sreg whoami` shows grants, publish scopes and

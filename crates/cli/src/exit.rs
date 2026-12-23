@@ -39,6 +39,10 @@ pub fn hint_for(err: &anyhow::Error) -> Option<String> {
             "the token is not valid or has expired; sign in again with `sreg login` or --login"
                 .into(),
         ),
+        Some(Error::RenewalFailed { .. }) => Some(
+            "run the command again to finish; it starts a new upload of what is not published yet"
+                .into(),
+        ),
         Some(Error::Gone {
             replacement: Some(path),
             ..

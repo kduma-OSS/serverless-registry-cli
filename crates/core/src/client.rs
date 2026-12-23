@@ -13,8 +13,13 @@
 //! `GET /api/v1/version` once: a Worker without `v2` in `apiVersions` yields
 //! [`Error::WorkerTooOld`], otherwise the original error is returned. A `/api/v2` call is
 //! never retried through `/api/v1`.
+//!
+//! A short-lived token can expire while a large upload runs. With [`Client::with_renewal`]
+//! the client then gets a new one and repeats the refused request (`docs/api.md` 6.5).
 
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, RETRY_AFTER};
@@ -125,12 +130,24 @@ impl GenericQuery<'_> {
     }
 }
 
+/// The token of a client, shared by its clones.
+struct TokenState {
+    token: Option<String>,
+    /// Whether the registry has accepted this token. Only then a `401` means that it
+    /// expired; otherwise it is wrong, and so would be the next one.
+    accepted: bool,
+}
+
+type RenewalFuture = Pin<Box<dyn Future<Output = std::result::Result<String, String>> + Send>>;
+type Renewal = Arc<dyn Fn() -> RenewalFuture + Send + Sync>;
+
 /// Client of the registry API.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     base: Url,
-    token: Option<String>,
+    token: Arc<Mutex<TokenState>>,
+    renewal: Option<Renewal>,
     client_version: String,
     retry: RetryPolicy,
     min_client_version: Arc<Mutex<Option<String>>>,
@@ -140,7 +157,7 @@ impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client")
             .field("base", &self.base.as_str())
-            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("token", &self.token().map(|_| "<redacted>"))
             .field("client_version", &self.client_version)
             .finish()
     }
@@ -180,7 +197,11 @@ impl Client {
         Ok(Client {
             http,
             base,
-            token,
+            token: Arc::new(Mutex::new(TokenState {
+                token,
+                accepted: false,
+            })),
+            renewal: None,
             client_version: client_version.to_owned(),
             retry: RetryPolicy::default(),
             min_client_version: Arc::new(Mutex::new(None)),
@@ -190,6 +211,22 @@ impl Client {
     /// Replaces the retry policy used for idempotent requests and uploads.
     pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+        self
+    }
+
+    /// Sets how to get a new token for the same project and scope when the current one
+    /// expires.
+    ///
+    /// `renew` is called when a request is answered `401` although the registry accepted
+    /// the token before; the request is then repeated with the new token. It returns the
+    /// token, or what went wrong as a text without secrets, which becomes
+    /// [`Error::RenewalFailed`] and is final: `renew` is not called again.
+    pub fn with_renewal<F, R>(mut self, renew: R) -> Self
+    where
+        R: Fn() -> F + Send + Sync + 'static,
+        F: Future<Output = std::result::Result<String, String>> + Send + 'static,
+    {
+        self.renewal = Some(Arc::new(move || Box::pin(renew())));
         self
     }
 
@@ -243,14 +280,18 @@ impl Client {
     }
 
     /// The token this client authenticates with, if any. Never log it.
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
+    pub fn token(&self) -> Option<String> {
+        self.token_state().token.clone()
+    }
+
+    fn token_state(&self) -> MutexGuard<'_, TokenState> {
+        self.token.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The URL of a generic feed path: under `/generic`, or, for a client without a token,
     /// under the public feed `/public/generic` (docs/api.md 7.4 and 13).
     fn generic_url(&self, rest: &[&str]) -> Result<Url> {
-        let mut segments = if self.token.is_some() {
+        let mut segments = if self.token().is_some() {
             vec!["generic"]
         } else {
             vec!["public", "generic"]
@@ -727,6 +768,9 @@ impl Client {
                 Ok(value) => return Ok(value),
                 Err(err) => err,
             };
+            if matches!(err, Error::Api { status: 401, .. }) && self.renew_token().await? {
+                continue;
+            }
             let wait = match retry_after {
                 Some(after) => {
                     limited += 1;
@@ -763,6 +807,24 @@ impl Client {
         }
     }
 
+    /// Replaces a token that has expired. `false` when there is nothing to replace it with
+    /// or the registry has never accepted it.
+    async fn renew_token(&self) -> Result<bool> {
+        let Some(renew) = &self.renewal else {
+            return Ok(false);
+        };
+        // Taking the flag back also makes a failed renewal the last one.
+        if !std::mem::take(&mut self.token_state().accepted) {
+            return Ok(false);
+        }
+        tracing::debug!("the token has expired; getting a new one");
+        let token = renew()
+            .await
+            .map_err(|message| Error::RenewalFailed { message })?;
+        self.token_state().token = Some(token);
+        Ok(true)
+    }
+
     /// Sends one request.
     ///
     /// Returns the decoded body or the mapped error, and for `429` the time to wait
@@ -775,7 +837,7 @@ impl Client {
         timeout: Option<Duration>,
     ) -> (Result<T>, Option<Duration>) {
         let mut request = self.http.request(method.clone(), url.clone());
-        if let Some(token) = &self.token {
+        if let Some(token) = self.token() {
             let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}")) else {
                 let err = Error::InvalidInput("the token contains invalid characters".into());
                 return (Err(err), None);
@@ -815,6 +877,10 @@ impl Client {
             Ok(bytes) => bytes,
             Err(err) => return (Err(Error::Http(err)), None),
         };
+        // The registry may fail before it looks at the token.
+        if status != StatusCode::UNAUTHORIZED && !status.is_server_error() {
+            self.token_state().accepted = true;
+        }
         if status.is_success() {
             return (serde_json::from_slice(&bytes).map_err(Error::from), None);
         }
